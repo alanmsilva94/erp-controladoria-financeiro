@@ -1,0 +1,20 @@
+{
+ "_meta": {
+  "colecao": "usuarios",
+  "schema": 1,
+  "rev": 1,
+  "atualizadoEm": "2026-12-09T11:11:01",
+  "atualizadoPor": "exemplo@empresa.exemplo.com",
+  "total": 1
+ },
+ "registros": [
+  {
+   "id": "voce@empresa.exemplo.com",
+   "email": "voce@empresa.exemplo.com",
+   "nome": "Administrador Exemplo",
+   "ativo": true,
+   "admin": true,
+   "acessos": {}
+  }
+ ]
+}
