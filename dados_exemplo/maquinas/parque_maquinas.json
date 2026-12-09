@@ -1,0 +1,1512 @@
+{
+ "_meta": {
+  "colecao": "maquinas",
+  "schema": 2,
+  "rev": 1,
+  "atualizadoEm": "2026-12-09T11:11:01",
+  "atualizadoPor": "exemplo@empresa.exemplo.com",
+  "total": 60
+ },
+ "registros": [
+  {
+   "id": "MAQ-00100",
+   "serie": "EX7253893672",
+   "pdv": 100,
+   "modelo": "Modelo B2",
+   "igrejaId": 1217,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-09-24T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-09-24T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00101",
+   "serie": "EX2712922474",
+   "pdv": 101,
+   "modelo": "Modelo B2",
+   "igrejaId": 1014,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-22T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-22T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00102",
+   "serie": "EX6936673639",
+   "pdv": 102,
+   "modelo": "Modelo B2",
+   "igrejaId": 1168,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-09-22T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-09-22T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00103",
+   "serie": "EX6150811259",
+   "pdv": 103,
+   "modelo": "Modelo A1",
+   "igrejaId": 1126,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-06-14T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-06-14T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00104",
+   "serie": "EX6218664330",
+   "pdv": 104,
+   "modelo": "Modelo C3",
+   "igrejaId": 1266,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-03-02T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-03-02T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00105",
+   "serie": "EX4874773101",
+   "pdv": 105,
+   "modelo": "Modelo C3",
+   "igrejaId": 1231,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-07-05T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-07-05T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00106",
+   "serie": "EX7689971027",
+   "pdv": 106,
+   "modelo": "Modelo B2",
+   "igrejaId": 1035,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-06-11T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-06-11T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00107",
+   "serie": "EX9455581583",
+   "pdv": 107,
+   "modelo": "Modelo B2",
+   "igrejaId": 1224,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-11-27T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-11-27T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00108",
+   "serie": "EX8133400541",
+   "pdv": 108,
+   "modelo": "Modelo B2",
+   "igrejaId": 1084,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-03-26T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-03-26T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00109",
+   "serie": "EX5994629829",
+   "pdv": 109,
+   "modelo": "Modelo A1",
+   "igrejaId": 1238,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-06-23T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-06-23T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00110",
+   "serie": "EX1372251448",
+   "pdv": 110,
+   "modelo": "Modelo A1",
+   "igrejaId": 1273,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-08-13T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-08-13T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00111",
+   "serie": "EX7580675927",
+   "pdv": 111,
+   "modelo": "Modelo A1",
+   "igrejaId": 1098,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-03-21T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-03-21T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00112",
+   "serie": "EX4475576576",
+   "pdv": 112,
+   "modelo": "Modelo A1",
+   "igrejaId": 1231,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-08-10T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-08-10T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00113",
+   "serie": "EX5697359092",
+   "pdv": 113,
+   "modelo": "Modelo B2",
+   "igrejaId": 1252,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-12-05T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-12-05T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00114",
+   "serie": "EX3430400126",
+   "pdv": 114,
+   "modelo": "Modelo C3",
+   "igrejaId": 1245,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-07-12T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-07-12T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00115",
+   "serie": "EX2827616973",
+   "pdv": 115,
+   "modelo": "Modelo C3",
+   "igrejaId": 1252,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-11T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-11T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00116",
+   "serie": "EX9514633714",
+   "pdv": 116,
+   "modelo": "Modelo B2",
+   "igrejaId": 1259,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-03-09T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-03-09T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00117",
+   "serie": "EX2745911099",
+   "pdv": 117,
+   "modelo": "Modelo C3",
+   "igrejaId": 1140,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-07-08T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-07-08T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00118",
+   "serie": "EX6832588066",
+   "pdv": 118,
+   "modelo": "Modelo A1",
+   "igrejaId": 1161,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-05-17T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-05-17T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00119",
+   "serie": "EX9730655901",
+   "pdv": 119,
+   "modelo": "Modelo B2",
+   "igrejaId": 1021,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-07-15T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-07-15T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00120",
+   "serie": "EX1350352315",
+   "pdv": 120,
+   "modelo": "Modelo A1",
+   "igrejaId": 1224,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-07-19T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-07-19T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00121",
+   "serie": "EX7922346567",
+   "pdv": 121,
+   "modelo": "Modelo B2",
+   "igrejaId": 1231,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-01-13T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-01-13T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00122",
+   "serie": "EX5129548259",
+   "pdv": 122,
+   "modelo": "Modelo C3",
+   "igrejaId": 1189,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-13T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-13T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00123",
+   "serie": "EX7011015315",
+   "pdv": 123,
+   "modelo": "Modelo A1",
+   "igrejaId": 1231,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-02-16T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-02-16T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00124",
+   "serie": "EX8544524517",
+   "pdv": 124,
+   "modelo": "Modelo B2",
+   "igrejaId": 1049,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-01-02T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-01-02T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00125",
+   "serie": "EX7435679466",
+   "pdv": 125,
+   "modelo": "Modelo A1",
+   "igrejaId": 1007,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-22T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-22T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00126",
+   "serie": "EX3532906819",
+   "pdv": 126,
+   "modelo": "Modelo A1",
+   "igrejaId": 1196,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-03-25T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-03-25T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00127",
+   "serie": "EX3759975934",
+   "pdv": 127,
+   "modelo": "Modelo A1",
+   "igrejaId": 1105,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-27T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-27T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00128",
+   "serie": "EX6471657845",
+   "pdv": 128,
+   "modelo": "Modelo B2",
+   "igrejaId": 1245,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-03-14T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-03-14T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00129",
+   "serie": "EX9069119773",
+   "pdv": 129,
+   "modelo": "Modelo C3",
+   "igrejaId": 1098,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-11-18T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-11-18T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00130",
+   "serie": "EX2138327121",
+   "pdv": 130,
+   "modelo": "Modelo C3",
+   "igrejaId": 1273,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-14T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-14T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00131",
+   "serie": "EX2057504406",
+   "pdv": 131,
+   "modelo": "Modelo C3",
+   "igrejaId": 1091,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-05-04T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-05-04T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00132",
+   "serie": "EX3237322411",
+   "pdv": 132,
+   "modelo": "Modelo C3",
+   "igrejaId": 1077,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-05-03T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-05-03T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00133",
+   "serie": "EX6414093885",
+   "pdv": 133,
+   "modelo": "Modelo C3",
+   "igrejaId": 1196,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-07-18T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-07-18T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00134",
+   "serie": "EX4659019939",
+   "pdv": 134,
+   "modelo": "Modelo B2",
+   "igrejaId": 1070,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-10-08T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-10-08T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00135",
+   "serie": "EX7671767547",
+   "pdv": 135,
+   "modelo": "Modelo B2",
+   "igrejaId": 1000,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-09T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-09T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00136",
+   "serie": "EX2724423415",
+   "pdv": 136,
+   "modelo": "Modelo A1",
+   "igrejaId": 1161,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-20T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-20T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00137",
+   "serie": "EX5571205543",
+   "pdv": 137,
+   "modelo": "Modelo B2",
+   "igrejaId": 1252,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-08-21T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-08-21T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00138",
+   "serie": "EX9999928734",
+   "pdv": 138,
+   "modelo": "Modelo C3",
+   "igrejaId": 1273,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-02-24T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-02-24T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00139",
+   "serie": "EX9720580092",
+   "pdv": 139,
+   "modelo": "Modelo B2",
+   "igrejaId": 1147,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-09-23T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-09-23T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00140",
+   "serie": "EX7980517623",
+   "pdv": 140,
+   "modelo": "Modelo C3",
+   "igrejaId": 1210,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-12-26T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-12-26T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00141",
+   "serie": "EX4714996960",
+   "pdv": 141,
+   "modelo": "Modelo A1",
+   "igrejaId": 1049,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-10-15T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-10-15T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00142",
+   "serie": "EX1880818310",
+   "pdv": 142,
+   "modelo": "Modelo B2",
+   "igrejaId": 1266,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-02-17T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-02-17T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00143",
+   "serie": "EX5996633393",
+   "pdv": 143,
+   "modelo": "Modelo C3",
+   "igrejaId": 1259,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-04-27T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-04-27T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00144",
+   "serie": "EX7912948273",
+   "pdv": 144,
+   "modelo": "Modelo A1",
+   "igrejaId": 1210,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-11T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-11T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00145",
+   "serie": "EX1324113414",
+   "pdv": 145,
+   "modelo": "Modelo B2",
+   "igrejaId": 1147,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-05-23T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-05-23T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00146",
+   "serie": "EX7844218572",
+   "pdv": 146,
+   "modelo": "Modelo A1",
+   "igrejaId": 1035,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-27T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-27T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00147",
+   "serie": "EX8779902347",
+   "pdv": 147,
+   "modelo": "Modelo A1",
+   "igrejaId": 1014,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-03-19T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-03-19T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00148",
+   "serie": "EX4973187140",
+   "pdv": 148,
+   "modelo": "Modelo A1",
+   "igrejaId": 1154,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-11T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-11T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00149",
+   "serie": "EX9842551954",
+   "pdv": 149,
+   "modelo": "Modelo B2",
+   "igrejaId": 1147,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-04-30T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-04-30T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00150",
+   "serie": "EX5066219399",
+   "pdv": 150,
+   "modelo": "Modelo A1",
+   "igrejaId": 1112,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-06-16T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-06-16T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00151",
+   "serie": "EX8634734473",
+   "pdv": 151,
+   "modelo": "Modelo B2",
+   "igrejaId": 1224,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-09-18T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-09-18T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00152",
+   "serie": "EX8573929344",
+   "pdv": 152,
+   "modelo": "Modelo C3",
+   "igrejaId": 1091,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-05-02T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-05-02T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00153",
+   "serie": "EX7712194371",
+   "pdv": 153,
+   "modelo": "Modelo B2",
+   "igrejaId": 1175,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-05-15T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-05-15T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00154",
+   "serie": "EX1481073294",
+   "pdv": 154,
+   "modelo": "Modelo B2",
+   "igrejaId": 1098,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-02-03T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-02-03T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00155",
+   "serie": "EX4079974347",
+   "pdv": 155,
+   "modelo": "Modelo B2",
+   "igrejaId": 1063,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-11-03T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-11-03T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00156",
+   "serie": "EX8413529623",
+   "pdv": 156,
+   "modelo": "Modelo B2",
+   "igrejaId": 1126,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-03-24T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-03-24T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00157",
+   "serie": "EX3181185819",
+   "pdv": 157,
+   "modelo": "Modelo A1",
+   "igrejaId": 1273,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-06-22T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-06-22T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00158",
+   "serie": "EX3788727228",
+   "pdv": 158,
+   "modelo": "Modelo A1",
+   "igrejaId": 1259,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2026-01-18T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2026-01-18T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  },
+  {
+   "id": "MAQ-00159",
+   "serie": "EX6864411918",
+   "pdv": 159,
+   "modelo": "Modelo A1",
+   "igrejaId": 1252,
+   "situacao": "ativa",
+   "ativo": true,
+   "trocaId": null,
+   "trocaEntradaId": null,
+   "pdvAnteriores": [],
+   "obs": "",
+   "historico": [
+    {
+     "em": "2025-06-29T00:00:00",
+     "por": "exemplo@empresa.exemplo.com",
+     "acao": "cadastro",
+     "mudancas": [],
+     "motivo": ""
+    }
+   ],
+   "origem": "exemplo",
+   "criadoEm": "2025-06-29T00:00:00",
+   "criadoPor": "exemplo@empresa.exemplo.com"
+  }
+ ]
+}
