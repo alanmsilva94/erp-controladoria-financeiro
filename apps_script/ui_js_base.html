@@ -1,0 +1,258 @@
+<!-- ui_js_base: núcleo do frontend — API, utilidades, toast, modal, menu lateral, barra superior e rotas (#pagina). -->
+<script>
+window.addEventListener('error', function (ev) {
+  try {
+    var d = document.getElementById('erp-erro-js');
+    if (!d) { d = document.createElement('pre'); d.id = 'erp-erro-js'; d.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;margin:0;padding:10px 12px;border-radius:8px;background:#fff1f2;color:#9f1239;border:1px solid #fecdd3;font:12px/1.4 monospace;white-space:pre-wrap;max-height:40vh;overflow:auto'; document.body.appendChild(d); }
+    d.textContent += (ev.message || 'Erro') + ' (linha ' + ev.lineno + ')\n';
+  } catch (e) {}
+});
+
+window.ERP = (function () {
+  'use strict';
+  const SESSAO = window.ERP_SESSAO || { email: '', permissoes: [] };
+  const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const MESES_LONGOS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
+  /* ------------------------------ utilidades ------------------------------ */
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const plural = (n, s, p) => Number(n).toLocaleString('pt-BR') + ' ' + (Number(n) === 1 ? s : p);
+  const milhar = n => Number(n || 0).toLocaleString('pt-BR');
+  const semAcento = v => String(v == null ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  function hojeIso() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  const dataBr = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ''); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; };
+  function dataHoraBr(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+  const quem = email => email === 'migracao' ? 'carga inicial' : (String(email || '').split('@')[0] || '—');
+  const ic = (nome, tam) => '<span class="material-symbols-outlined"' + (tam ? ' style="font-size:' + tam + 'px"' : '') + '>' + nome + '</span>';
+
+  /* ------------------------------ API ------------------------------ */
+  /** Chama o backend (90_Api.gs). Resolve com 'dados'; rejeita com {erro, tipo, erros}. */
+  function api(acao, payload) {
+    return new Promise(function (ok, falha) {
+      google.script.run
+        .withSuccessHandler(function (r) { if (r && r.ok) ok(r.dados); else falha(r || { erro: 'Resposta vazia do servidor.' }); })
+        .withFailureHandler(function (e) { falha({ erro: (e && e.message) || String(e), tipo: 'Falha' }); })
+        .api(acao, payload == null ? null : payload);
+    });
+  }
+  function msgErro(e) { return (e && (e.erros ? e.erros.join(' ') : e.erro)) || String(e); }
+
+  /* ------------------------------ toast ------------------------------ */
+  let toastT = null;
+  function toast(texto, tipo, acao, ms) {
+    const t = $('#app-toast');
+    t.innerHTML = '<span style="display:inline-flex;align-items:center;gap:8px">' +
+      (tipo === 'erro' ? ic('error', 18) : tipo === 'ok' ? ic('check_circle', 18) : ic('info', 18)) + '<span>' + esc(texto) + '</span>' +
+      (acao ? '<button type="button" style="margin-left:8px;font-weight:700;color:#93C5FD">' + esc(acao.rotulo) + '</button>' : '') + '</span>';
+    t.style.background = tipo === 'erro' ? '#9F1239' : '';
+    t.style.display = 'block';
+    if (acao) t.querySelector('button').onclick = () => { t.style.display = 'none'; acao.fn(); };
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { t.style.display = 'none'; }, ms || (acao ? 8000 : tipo === 'erro' ? 7000 : 3500));
+  }
+
+  /* ------------------------------ modal ------------------------------ */
+  function modal(o) {
+    const f = document.createElement('div');
+    f.className = 'erp-modal-fundo';
+    f.innerHTML = '<div class="erp-modal ' + (o.tamanho || '') + '" role="dialog" aria-modal="true">' +
+      '<div class="m-cab"><div class="ic">' + ic(o.icone || 'edit_note') + '</div><div><h2>' + esc(o.titulo) + '</h2>' +
+      (o.subtitulo ? '<p>' + esc(o.subtitulo) + '</p>' : '') + '</div><button type="button" class="x" data-fechar aria-label="Fechar">' + ic('close') + '</button></div>' +
+      '<div class="m-corpo">' + (o.corpo || '') + '</div>' + (o.rodape ? '<div class="m-rod">' + o.rodape + '</div>' : '') + '</div>';
+    document.body.appendChild(f);
+    function fechar() { f.remove(); document.removeEventListener('keydown', tecla); if (o.aoFechar) o.aoFechar(); }
+    function tecla(e) { if (e.key === 'Escape') fechar(); }
+    document.addEventListener('keydown', tecla);
+    f.addEventListener('mousedown', e => { if (e.target === f && !o.naoFecharFora) fechar(); });
+    $$('[data-fechar]', f).forEach(b => b.onclick = fechar);
+    const primeiro = f.querySelector('input,select,textarea'); if (primeiro) setTimeout(() => primeiro.focus(), 30);
+    return { raiz: f, fechar: fechar };
+  }
+  function confirmar(texto, opt) {
+    opt = opt || {};
+    return new Promise(function (ok) {
+      let resp = false;
+      const m = modal({ titulo: opt.titulo || 'Confirmar', icone: opt.icone || 'help', tamanho: 'estreito', corpo: '<p>' + texto + '</p>',
+        rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn ' + (opt.perigo ? 'perigo' : 'primario') + '" data-ok>' + esc(opt.ok || 'Confirmar') + '</button></div>',
+        aoFechar: () => ok(resp) });
+      m.raiz.querySelector('[data-ok]').onclick = () => { resp = true; m.fechar(); };
+    });
+  }
+  function botaoOcupado(b, sim, texto) {
+    if (!b) return;
+    if (sim) { b.dataset.html = b.innerHTML; b.disabled = true; b.innerHTML = ic('progress_activity', 18).replace('material-symbols-outlined', 'material-symbols-outlined app-gira') + (texto || 'Salvando…'); }
+    else { b.disabled = false; if (b.dataset.html) b.innerHTML = b.dataset.html; }
+  }
+
+  /* ------------------------------ permissões ------------------------------ */
+  function pode(p) {
+    const ps = SESSAO.permissoes || [];
+    return ps.indexOf('*') >= 0 || ps.indexOf(p) >= 0 || ps.indexOf(p.split('.')[0] + '.*') >= 0;
+  }
+
+  /* ------------------------------ páginas e menu ------------------------------ */
+  const PAGINAS = {};
+  function registrar(p) { PAGINAS[p.id] = p; }
+
+  const MENU = [
+    { tit: 'Financeiro', itens: [{ id: 'extratos', rotulo: 'Controle de Extratos', icone: 'account_balance' }] },
+    // Parque, Solicitações, Substituição e Inconsistências viraram abas da página "Máquinas de Cartão" (ui_js_maquinas).
+    { tit: 'Máquinas de Cartão', itens: [{ id: 'maquinas', rotulo: 'Máquinas de Cartão', icone: 'point_of_sale' }, { id: 'pedidos', rotulo: 'Solicitação de Máquinas', icone: 'add_shopping_cart' },
+      { id: 'coleta', rotulo: 'Coleta de máquinas', icone: 'fact_check' }] },   // ui_js_coleta (respostas do formulário das igrejas)
+    { tit: 'Configurações', itens: [{ id: 'usuarios', rotulo: 'Usuários e permissões', icone: 'manage_accounts' }, { id: 'igrejas', rotulo: 'Base de igrejas', icone: 'church' }] }
+  ];
+  /** A página aparece no menu? Páginas marcadas como 'admin' só existem para o Administrador (acesso total). */
+  function visivel(id) {
+    const p = PAGINAS[id];
+    if (p && p.filhos) return p.filhos.some(visivel);   // página com abas: aparece se o usuário vê ao menos uma aba
+    return !!p && (!p.admin || !!SESSAO.admin) && (!p.perm || pode(p.perm));
+  }
+  /** Página-mãe (com abas) de uma página, ou a própria página. Ex.: 'parque' -> 'maquinas'. */
+  function paginaMenu(id) { const p = PAGINAS[id]; return p && p.pai ? p.pai : id; }
+  /** Contador de uma página; numa página com abas é a soma dos contadores das abas. */
+  function contador(id) {
+    const p = PAGINAS[id];
+    return p && p.filhos ? p.filhos.reduce((t, f) => t + (visivel(f) ? contadores[f] || 0 : 0), 0) : contadores[id] || 0;
+  }
+  /** Primeira página que o usuário pode ver, na ordem do menu (é a página inicial dele). */
+  function paginaInicial() {
+    for (const g of MENU) for (const it of g.itens) if (visivel(it.id)) return it.id;
+    return null;
+  }
+  /* Botão "Atualizar dados": as telas registram aqui o que precisam esquecer (ex.: catálogo de máquinas). */
+  const aoAtualizar = [];
+  function quandoAtualizar(fn) { aoAtualizar.push(fn); }
+  const contadores = {};
+
+  function montarMenu(atual) {
+    let nav = '';
+    MENU.forEach(g => {
+      const itens = g.itens.filter(it => visivel(it.id));
+      if (!itens.length) return;
+      nav += '<div class="grupo">' + (g.tit ? '<div class="tit">' + esc(g.tit) + '</div>' : '');
+      itens.forEach(it => {
+        const n = contador(it.id);
+        nav += '<a href="#' + it.id + '" class="' + (g.tit ? 'sub' : '') + (it.breve ? ' off' : '') + '"' + (it.id === atual ? ' aria-current="page"' : '') + '>' +
+          ic(it.icone) + '<span>' + esc(it.rotulo) + '</span>' + (it.breve ? '<span class="breve">em breve</span>' : n ? '<span class="cont">' + n + '</span>' : '') + '</a>';
+      });
+      nav += '</div>';
+    });
+    $('#menu').innerHTML =
+      '<div class="topo"><div class="marca"><div class="selo"><div class="logo-app" role="img" aria-label="Logo"></div></div>' +
+      '<div class="grow"><b>ERP Controladoria</b><small>Controladoria &amp; Financeiro</small></div>' +
+      '<button id="btn-fecha-menu" type="button" class="fechar" aria-label="Fechar menu">' + ic('close') + '</button></div>' +
+      '<nav id="nav" aria-label="Módulos">' + nav + '</nav></div>' +
+      '<div><div class="status"><div class="l1"><span id="st-ponto" class="ponto" style="background:#34D399"></span><span>Dados no Google Drive</span></div>' +
+      '<div class="l2"><span id="st-txt">' + esc(textoStatus) + '</span></div>' +
+      '<button id="btn-atualizar" type="button" title="Lê de novo os arquivos do Drive (ex.: depois de subir uma maquinas.json nova)">' + ic('sync') + '<span>Atualizar dados</span></button></div>' +
+      '<div class="rodape-v">versão ' + esc(window.ERP_VERSAO || '') + '</div></div>';
+    $('#btn-atualizar').onclick = atualizarDados;
+    $('#btn-fecha-menu').onclick = fecharMenu;
+    $$('#nav a').forEach(a => a.addEventListener('click', fecharMenu));
+  }
+  let textoStatus = 'Leitura e gravação online';
+  function atualizarDados() {
+    const b = $('#btn-atualizar');
+    botaoOcupado(b, true, 'Atualizando…');
+    api('sistema.atualizar').then(r => {
+      aoAtualizar.forEach(fn => { try { fn(); } catch (e) {} });
+      textoStatus = r.maquinasAtualizadaEm ? 'Base de máquinas de ' + dataHoraBr(r.maquinasAtualizadaEm) : 'Dados relidos do Drive';
+      toast('Dados atualizados a partir do Google Drive.' + (r.copiasAntigasNaLixeira ? ' ' + plural(r.copiasAntigasNaLixeira, 'cópia antiga', 'cópias antigas') + ' de arquivo enviado ao Drive foi para a lixeira.' : ''), 'ok');
+      irPara(atual);
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+  function fecharMenu() { $('#menu').classList.remove('aberto'); $('#fundo-menu').classList.remove('aberto'); }
+
+  function montarTopo(p) {
+    const grupo = (MENU.find(g => g.itens.some(i => i.id === p.id)) || {}).tit;
+    $('#topo').innerHTML =
+      '<div class="esq"><button id="btn-menu" type="button" aria-label="Abrir menu">' + ic('menu', 22) + '</button>' +
+      '<div class="logo-mini"><div class="logo-app" role="img" aria-label="Logo"></div></div>' +
+      '<div class="crumb"><a href="#' + esc(paginaInicial() || '') + '">ERP</a>' + (grupo ? ic('chevron_right').replace('"material', '"sep material') + '<span>' + esc(grupo) + '</span>' : '') +
+      ic('chevron_right').replace('"material', '"sep material') + '<span class="atual">' + esc(p.titulo) + '</span></div></div>' +
+      '<div class="dir"><button id="btn-tema" type="button" class="btn-icone" aria-label="Alternar modo escuro">' +
+      ic(document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode', 18) + '</button>' +
+      '<div class="usuario"><div class="chip"><i></i><span>' + esc(SESSAO.email) + '</span></div><div class="avatar">' + ic('person') + '</div></div></div>';
+    $('#btn-menu').onclick = () => { $('#menu').classList.add('aberto'); $('#fundo-menu').classList.add('aberto'); };
+    $('#btn-tema').onclick = () => {
+      const e = !document.documentElement.classList.contains('dark');
+      document.documentElement.classList.toggle('dark', e);
+      try { localStorage.setItem('app_tema', e ? 'escuro' : 'claro'); } catch (x) {}
+      $('#btn-tema').innerHTML = ic(e ? 'light_mode' : 'dark_mode', 18);
+    };
+  }
+
+  /* ------------------------------ rotas ------------------------------ */
+  let atual = null, limpeza = null;
+  function irPara(id) {
+    if (PAGINAS[id] && PAGINAS[id].filhos) id = PAGINAS[id].filhos.find(visivel) || id;   // página com abas abre na 1ª aba liberada
+    if (!visivel(id)) id = paginaInicial();
+    if (PAGINAS[id] && PAGINAS[id].filhos) id = PAGINAS[id].filhos.find(visivel) || id;
+    if (!id) { $('#conteudo').innerHTML = '<div class="app-callout warn"><div class="tt">Nenhuma página liberada</div><p>Seu perfil não tem acesso a nenhuma página. Fale com o Administrador.</p></div>'; montarMenu(null); return; }
+    if (location.hash !== '#' + id) { try { history.replaceState(null, '', '#' + id); } catch (e) {} }
+    if (limpeza) { try { limpeza(); } catch (e) {} limpeza = null; }
+    atual = id;
+    const p = PAGINAS[id], mae = p.pai ? PAGINAS[p.pai] : null;   // aba de uma página com abas: menu e topo mostram a página-mãe
+    document.title = p.titulo + (mae ? ' · ' + mae.titulo : '') + ' · ERP Controladoria';
+    montarMenu(mae ? mae.id : id); montarTopo(mae || p);
+    const c = $('#conteudo');
+    c.innerHTML = '<div class="erp-carregando">' + ic('progress_activity').replace('material-symbols-outlined', 'material-symbols-outlined app-gira') + 'Carregando ' + esc(p.titulo) + '…</div>';
+    window.scrollTo(0, 0);
+    Promise.resolve(mae ? mae.render(c, id) : p.render(c)).then(f => { if (typeof f === 'function') limpeza = f; })
+      .catch(e => { c.innerHTML = '<div class="app-callout bad"><div class="row gap-3"><div class="ic">' + ic('error') + '</div><div><div class="tt">Não foi possível carregar</div><p>' + esc(msgErro(e)) + '</p></div></div></div>'; });
+  }
+  function setContador(id, n) {
+    if ((contadores[id] || 0) === (n || 0)) return;
+    contadores[id] = n || 0;
+    const t = document.querySelector('[data-cont-aba="' + id + '"]');   // selo na aba (páginas com abas)
+    if (t) { t.textContent = n || ''; t.hidden = !n; }
+    if (atual) montarMenu(paginaMenu(atual));
+  }
+
+  function iniciar() {
+    // Dentro do Google a página roda num iframe: links "#rota" nunca podem navegar a janela de cima.
+    document.addEventListener('click', function (e) {
+      const a = e.target.closest('a[href^="#"]'); if (!a) return;
+      e.preventDefault();
+      const id = a.getAttribute('href').slice(1); if (id) irPara(id);
+    });
+    window.addEventListener('hashchange', () => { const id = (location.hash || '').slice(1); if (id && id !== atual) irPara(id); });
+    $('#fundo-menu').onclick = fecharMenu;
+    irPara((location.hash || '').slice(1) || paginaInicial());
+  }
+
+  /* ------------------------------ planilhas (SheetJS sob demanda) ------------------------------ */
+  const SHEETJS = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+  function carregarSheetJS() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    return new Promise((ok, falha) => { const s = document.createElement('script'); s.src = SHEETJS; s.onload = () => ok(window.XLSX);
+      s.onerror = () => falha({ erro: 'Não foi possível carregar a biblioteca de planilhas (verifique a internet).' }); document.head.appendChild(s); });
+  }
+  /** Gera e baixa um .xlsx. colunas: [['campo','Título', largura?]], linhas: objetos. */
+  function exportarXlsx(nomeArquivo, aba, colunas, linhas) {
+    return carregarSheetJS().then(X => {
+      const aoa = [colunas.map(c => c[1])].concat(linhas.map(l => colunas.map(c => { const v = typeof c[0] === 'function' ? c[0](l) : l[c[0]]; return v == null ? '' : Array.isArray(v) ? v.join('; ') : v; })));
+      const ws = X.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = colunas.map((c, i) => ({ wch: c[2] || Math.min(50, Math.max(10, String(c[1]).length + 2, ...aoa.slice(1, 200).map(r => String(r[i]).length + 1))) }));
+      if (aoa.length > 1) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: colunas.length - 1 } }) };
+      const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, String(aba).slice(0, 31));
+      X.writeFile(wb, nomeArquivo);
+      return linhas.length;
+    });
+  }
+  /** Paginação simples: devolve o HTML do rodapé e a fatia da página. */
+  function paginar(lista, pag, porPag) {
+    const total = lista.length, paginas = Math.max(1, Math.ceil(total / porPag)); pag = Math.min(Math.max(1, pag), paginas);
+    return { itens: lista.slice((pag - 1) * porPag, pag * porPag), pag: pag, paginas: paginas,
+      html: '<div class="row between wrap gap-2" style="font-size:12px"><span class="muted">' + (total ? ((pag - 1) * porPag + 1) + '–' + Math.min(total, pag * porPag) + ' de ' + milhar(total) : 'Nenhum registro') + '</span>' +
+        '<div class="row gap-2"><select class="app-sel" data-porpag>' + [25, 50, 100, 200].map(n => '<option' + (n === porPag ? ' selected' : '') + '>' + n + '</option>').join('') + '</select>' +
+        '<button class="btn-mini" data-pag="' + (pag - 1) + '"' + (pag <= 1 ? ' disabled' : '') + '>' + ic('chevron_left') + '</button><span>' + pag + ' / ' + paginas + '</span>' +
+        '<button class="btn-mini" data-pag="' + (pag + 1) + '"' + (pag >= paginas ? ' disabled' : '') + '>' + ic('chevron_right') + '</button></div></div>' };
+  }
+
+  return { carregarSheetJS, exportarXlsx, paginar, $, $$, esc, plural, milhar, semAcento, hojeIso, dataBr, dataHoraBr, quem, ic, api, msgErro, toast, modal, confirmar,
+    botaoOcupado, pode, registrar, irPara, iniciar, setContador, quandoAtualizar, visivel, contador, PAGINAS, SESSAO, MESES, MESES_LONGOS };
+})();
+</script>

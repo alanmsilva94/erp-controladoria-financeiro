@@ -1,0 +1,1019 @@
+<!-- ui_js_extratos: Controle de Extratos — grade conta × mês (clique avança o status), lote com desfazer, pendências/cobrança, contas (arrastar, editar, excluir), configurações, CSV, backup e impressão. -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, plural, semAcento, hojeIso, dataBr, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, pode, MESES, MESES_LONGOS } = ERP;
+  const NOMES = { vazio: 'Não solicitado', solicitado: 'Solicitado', enviado: 'Enviado', pendente: 'Pendente', na: 'Não se aplica' };
+  const ICONE = { vazio: '', solicitado: 'schedule', enviado: 'check', pendente: 'priority_high', na: 'remove' };
+  const CICLO = ['vazio', 'solicitado', 'enviado', 'pendente', 'na'];
+  const TIPOS = ['Conta Corrente', 'Poupança', 'Investimento'];
+  const TIPO_CURTO = { 'Conta Corrente': 'Corrente', 'Poupança': 'Poupança', 'Investimento': 'Investimento' };
+  let D = null;                     // dados do exercício (api extratos.carregar)
+  let REG = {};                     // 'contaId|mes' -> registro
+  let aba = 'grade';
+  const F = { busca: '', tipo: '', inst: '', status: '', mes: '', agrupar: 'banco_tipo', pend: false, inativas: false };
+  const P = { busca: '' };                                  // filtro da aba Pendências
+  const C = { busca: '', inativas: true, edita: null, tipo: 'Conta Corrente' };   // aba Contas (edita: null | 'nova' | id)
+  const sel = new Set(), recolhidos = new Set(), gravando = new Set();
+  let anoEscolhido = new Date().getFullYear();
+  const SOL = { dados: null, inst: '', sub: 'enviar', busca: '', contas: new Set(), meses: new Set(), marcar: false, modeloId: '', cEdit: null, mSel: null };   // aba Solicitações
+
+  const conta = id => D.contas.find(c => c.id === id);
+  const reg = (cid, m) => REG[cid + '|' + m] || null;
+  const st = r => r ? r.statusEfetivo || r.status : 'vazio';
+  const mesAtual = () => (D.ano === new Date().getFullYear() ? new Date().getMonth() + 1 : D.ano < new Date().getFullYear() ? 13 : 0);
+  const meses = () => F.mes ? [Number(F.mes)] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  let SREV = {};                    // 'contaId|mes' -> rev confirmada pelo servidor (a tela pode estar à frente: gravação otimista)
+  function indexar() { REG = {}; SREV = {}; D.registros.forEach(r => { REG[r.contaId + '|' + r.mes] = r; SREV[r.contaId + '|' + r.mes] = r.rev; }); }
+  function guardar(r) {
+    const k = r.contaId + '|' + r.mes;
+    if (r.ativo === false) { delete REG[k]; delete SREV[k]; } else { REG[k] = r; SREV[k] = r.rev; }
+  }
+
+  /* ------------------------------ gravação otimista ------------------------------
+     O clique pinta a célula na hora; a gravação no Drive vai em segundo plano, juntando vários cliques numa só chamada. */
+  const fila = new Set();           // células alteradas na tela e ainda não confirmadas pelo servidor
+  let timerFila = null, enviando = null;
+  function aplicarLocal(cid, m, status) {
+    const k = cid + '|' + m, r = reg(cid, m), p = D.parametros, hoje = hojeIso();
+    const n = { status: status, dataSolic: r ? r.dataSolic || '' : '', dataReceb: r ? r.dataReceb || '' : '', responsavel: r ? r.responsavel || '' : '', obs: r ? r.obs || '' : '' };
+    if (status === 'solicitado' && !n.dataSolic) n.dataSolic = hoje;
+    if (status === 'enviado' && !n.dataReceb) n.dataReceb = hoje;
+    if (status === 'vazio') { n.dataSolic = ''; n.dataReceb = ''; n.obs = ''; n.responsavel = ''; }
+    if (!n.responsavel && p.responsavelPadrao && status !== 'vazio') n.responsavel = p.responsavelPadrao;
+    if (status === 'vazio') { delete REG[k]; return; }
+    const dias = n.dataSolic ? Math.max(0, Math.round((new Date(hoje + 'T00:00:00') - new Date(n.dataSolic + 'T00:00:00')) / 86400000)) : null;
+    const atraso = status === 'solicitado' && (dias || 0) > p.diasAtraso;
+    REG[k] = Object.assign({}, r || {}, n, { contaId: cid, mes: m, ano: D.ano, rev: SREV[k] || 0, emAtraso: atraso, dias: dias, statusEfetivo: (p.modoAtraso === 'status' && atraso) ? 'pendente' : status });
+  }
+  function rodape() {
+    const el = $('#ext-rod'); if (!el || !D) return;
+    el.textContent = 'Exibindo ' + contasVisiveis().length + ' de ' + D.contas.filter(c => c.ativo !== false).length + ' contas ativas · ' +
+      (fila.size || enviando ? 'salvando no Google Drive…' : 'alterações gravadas no Google Drive.');
+  }
+  function agendarEnvio() { clearTimeout(timerFila); timerFila = setTimeout(enviarFila, 450); rodape(); }
+  /** Envia o que está na fila (uma chamada só). Devolve uma promessa que termina quando tudo foi confirmado. */
+  function enviarFila() {
+    clearTimeout(timerFila);
+    if (enviando) return enviando;
+    if (!fila.size) return Promise.resolve();
+    const chaves = Array.from(fila);
+    const itens = chaves.map(k => {
+      const [cid, m] = k.split('|'), r = REG[k], it = { contaId: cid, mes: Number(m), rev: SREV[k] || 0, status: r ? r.status : 'vazio' };
+      if (r) { it.dataSolic = r.dataSolic || ''; it.dataReceb = r.dataReceb || ''; it.responsavel = r.responsavel || ''; }
+      return it;
+    });
+    chaves.forEach(k => fila.delete(k));
+    enviando = api('extratos.gravar', { ano: D.ano, itens: itens }).then(res => {
+      res.registros.forEach(r => {
+        const k = r.contaId + '|' + r.mes;
+        if (r.ativo === false) delete SREV[k]; else SREV[k] = r.rev;
+        if (!fila.has(k)) guardar(r);          // se a célula mudou de novo enquanto gravava, a tela mais nova vale
+      });
+    }).catch(e => {
+      fila.clear();
+      toast(msgErro(e) + (e.tipo === 'ErroConflito' ? ' Os dados foram recarregados.' : ' A tela foi recarregada com o que está no Drive.'), 'erro');
+      return recarregarDados().then(() => { if ($('#ext-corpo')) desenhar(); });
+    }).then(() => { enviando = null; rodape(); if (fila.size) return enviarFila(); });
+    return enviando;
+  }
+  const tudoSalvo = () => { clearTimeout(timerFila); return enviarFila(); };
+  window.addEventListener('beforeunload', e => { if (fila.size || enviando) { e.preventDefault(); e.returnValue = ''; } });
+  function recarregarDados() { return api('extratos.carregar', { ano: D.ano }).then(d => { D = d; indexar(); }); }
+  const ordenadas = () => D.contas.slice().sort((a, b) => a.ordem - b.ordem);
+
+  /* ------------------------------ arquivos ------------------------------ */
+  const csvCampo = v => { const s = String(v == null ? '' : v); return /[;"\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  function baixar(nome, conteudo, tipo) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([conteudo], { type: tipo }));
+    a.download = nome; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function copiarTexto(txt) {
+    const t = document.createElement('textarea'); t.value = txt; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} t.remove(); return ok;
+  }
+  function exportarCsv() {
+    const linhas = [['Conta', 'Identificador', 'Tipo', 'Instituição'].concat(MESES.map(m => m + '/' + D.ano)).join(';')];
+    contasVisiveis().forEach(c => {
+      const cols = [c.nome, c.identificador, c.tipo, c.instituicao];
+      for (let m = 1; m <= 12; m++) {
+        const r = reg(c.id, m), s = st(r);
+        let v = s === 'vazio' ? '' : NOMES[s];
+        if (r && r.dataReceb) v += ' (' + dataBr(r.dataReceb) + ')'; else if (r && r.dataSolic) v += ' (sol. ' + dataBr(r.dataSolic) + ')';
+        if (r && r.obs) v += ' — ' + r.obs;
+        cols.push(v);
+      }
+      linhas.push(cols.map(csvCampo).join(';'));
+    });
+    baixar('extratos-' + D.ano + '.csv', '﻿' + linhas.join('\r\n'), 'text/csv;charset=utf-8');
+    toast('CSV gerado com ' + plural(linhas.length - 1, 'conta', 'contas') + ' (filtros atuais).', 'ok');
+  }
+  function exportarCsvPend() {
+    const linhas = [['Conta', 'Identificador', 'Tipo', 'Instituição', 'Mês', 'Solicitado em', 'Dias em aberto', 'Situação', 'Observação'].join(';')];
+    pendencias().forEach(p => linhas.push([p.c.nome, p.c.identificador, p.c.tipo, p.c.instituicao, MESES[p.m - 1] + '/' + D.ano, dataBr(p.r.dataSolic),
+      p.dias == null ? '' : p.dias, p.situacao, p.r.obs].map(csvCampo).join(';')));
+    baixar('pendencias-' + hojeIso() + '.csv', '﻿' + linhas.join('\r\n'), 'text/csv;charset=utf-8');
+    toast('CSV de pendências gerado.', 'ok');
+  }
+  function exportarBackup() {
+    const o = { sistema: 'ERP Controladoria — Controle de Extratos', exportadoEm: new Date().toISOString(), exportadoPor: quem(ERP.SESSAO.email), ano: D.ano,
+      contas: D.contas, registros: D.registros.map(r => { const x = Object.assign({}, r); delete x.statusEfetivo; delete x.emAtraso; delete x.dias; return x; }),
+      parametros: D.parametros, instituicoes: D.instituicoes };
+    baixar('backup-extratos-' + D.ano + '-' + hojeIso() + '.json', JSON.stringify(o, null, 2), 'application/json');
+    toast('Cópia gerada. Os dados oficiais continuam no Google Drive.', 'ok');
+  }
+
+  /* ------------------------------ impressão (A4 paisagem) ------------------------------ */
+  (function estiloImpressao() {
+    if (document.getElementById('ext-print-css')) return;
+    const s = document.createElement('style'); s.id = 'ext-print-css';
+    s.textContent = '.ext-print{display:none}' +
+      '@media print{@page{size:A4 landscape;margin:8mm}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+      '.ext-no-print,#ext-kpis,.erp-filtros,.ext-lote,#ext-rod,.app-tabs{display:none!important}' +
+      '.ext-print{display:block!important;border-bottom:2px solid #1E293B;padding-bottom:8px;margin-bottom:8px;color:#0f172a}' +
+      '.ext-print h1{font-size:15px;text-transform:uppercase;margin:0}.ext-print p{margin:2px 0 0;font-size:10px;color:#475569}' +
+      '.ext-print .l1{display:flex;justify-content:space-between;gap:20px}.ext-print .meta{text-align:right;font-size:9.5px;color:#475569;line-height:1.5}' +
+      '.ext-print .kp{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:8px}.ext-print .kp div{border:1px solid #CBD5E1;border-radius:4px;padding:4px 8px;display:flex;justify-content:space-between;font-size:8.5px;font-weight:700;text-transform:uppercase}' +
+      '.ext-print .kp b{font-size:12px}.ext-wrap{max-height:none!important;overflow:visible!important;box-shadow:none!important}' +
+      '.ext-grade{font-size:9px}.ext-grade thead th,.ext-grade th.conta{position:static!important}.ext-grade th.conta{min-width:0!important;max-width:none!important;padding:2px 6px!important}' +
+      '.ext-grade td.cel{padding:1.5px 2px!important;min-width:0!important}.ext-grade tr.grp td{position:static!important}tr{break-inside:avoid}thead{display:table-header-group}' +
+      '.ext-print-rod{display:flex!important;justify-content:space-between;border-top:1px solid #CBD5E1;padding-top:6px;margin-top:8px;font-size:8.5px;color:#64748B}}' +
+      '.ext-print-rod{display:none}';
+    document.head.appendChild(s);
+  })();
+  let escuroAntes = false;
+  window.addEventListener('beforeprint', () => { if (!$('#ext-print')) return; cabecalhoImpressao(); escuroAntes = document.documentElement.classList.contains('dark'); document.documentElement.classList.remove('dark'); });
+  window.addEventListener('afterprint', () => { if (escuroAntes) document.documentElement.classList.add('dark'); escuroAntes = false; });
+  function cabecalhoImpressao() {
+    const k = calcKpis(), agora = new Date().toISOString(), ma = mesAtual(), fil = [];
+    if (F.busca.trim()) fil.push('busca “' + F.busca.trim() + '”');
+    ['tipo', 'inst'].forEach(x => { if (F[x]) fil.push(F[x]); });
+    if (F.status) fil.push(NOMES[F.status]); if (F.mes) fil.push(MESES_LONGOS[F.mes - 1]); if (F.pend) fil.push('só pendências');
+    $('#ext-print').innerHTML = '<div class="l1"><div><h1>Controle de Extratos Bancários</h1><p>Relatório anual de conciliação e custódia · Exercício ' + D.ano + '</p></div>' +
+      '<div class="meta"><div>Emissão: ' + esc(dataHoraBr(agora)) + '</div>' + (ma >= 1 && ma <= 12 ? '<div>Referência atual: ' + MESES_LONGOS[ma - 1] + '/' + D.ano + '</div>' : '') +
+      '<div>Contas no relatório: <b>' + k.contas + '</b></div>' + (fil.length ? '<div>Filtros: ' + esc(fil.join(' · ')) + '</div>' : '') + '<div>Emitido por: ' + esc(quem(ERP.SESSAO.email)) + '</div></div></div>' +
+      '<div class="kp"><div><span>Solicitados</span><b>' + k.solicitado + '</b></div><div><span>Enviados</span><b>' + k.enviado + '</b></div><div><span>Pendentes</span><b>' + k.pendente + '</b></div>' +
+      '<div><span>Não solicitados</span><b>' + k.vazio + '</b></div><div><span>Concluído</span><b>' + k.pct + '% (' + k.enviado + '/' + k.cons + ')</b></div></div>';
+    $('#ext-print-rod').innerHTML = '<span>Documento gerado pelo ERP Controladoria · Uso interno</span><span>Emitido em ' + esc(dataHoraBr(agora)) + '</span>';
+  }
+  function imprimir() {
+    if (aba !== 'grade') { aba = 'grade'; $$('[data-aba]').forEach(x => x.setAttribute('aria-selected', x.dataset.aba === 'grade')); desenhar(); }
+    setTimeout(() => window.print(), 80);
+  }
+
+/* ------------------------------ solicitação por e-mail ------------------------------ */
+if (!window.__extSolEmail) {
+  window.__extSolEmail = true;
+  document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-sol]'); if (b) solicitarPorBanco(b.dataset.sol); });
+}
+function solicitarPorBanco(inst) {
+  const itens = pendencias().filter(p => p.c.instituicao === inst).map(p => ({ contaId: p.c.id, mes: p.m }));
+  solicitarEmail(inst, itens);
+}
+function solicitarEmail(inst, itens, extra) {
+    const X = extra || {};
+  let encerrado = false;
+  const ld = modal({ titulo: 'Solicitar extrato por e-mail', subtitulo: inst, icone: 'mail', tamanho: 'estreito',
+    corpo: '<div class="app-vazio">' + ic('hourglass_top') + '<br>Preparando a solicitação...</div>',
+    rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button></div>', aoFechar: () => { encerrado = true; } });
+  api('extratos.emailPrevia', { ano: D.ano, instituicao: inst, itens: itens, modeloId: X.modeloId }).then(pv => {
+    if (encerrado) return; encerrado = true; ld.fechar(); abrirPrevia(inst, itens, pv, X);
+  }).catch(e => { if (!encerrado) { encerrado = true; ld.fechar(); } toast(msgErro(e), 'erro'); });
+}
+function abrirPrevia(inst, itens, pv, X) {
+    X = X || {};
+  const semEmail = !pv.para.length, dup = pv.duplicados.length;
+  const avisos =
+    (semEmail ? '<div class="app-callout bad"><div>Este banco não tem e-mail cadastrado. Informe abaixo e salve.</div></div>' : '') +
+    (pv.origemEmail === 'canalSolicitacao' ? '<div class="app-callout info"><div>E-mail extraído do campo "canal de solicitação". Salve no cadastro para fixá-lo.</div></div>' : '') +
+    (dup ? '<div class="app-callout bad"><div><b>Já houve solicitação para estes itens nas últimas ' + pv.horasBloqueio + ' h:</b> ' +
+      pv.duplicados.map(d => esc(dataHoraBr(d.enviadoEm)) + ' por ' + esc(d.enviadoPor)).join('; ') + '. Enviar de novo exige confirmação.</div></div>' : '');
+  const md = modal({
+    titulo: 'Solicitar extrato por e-mail', subtitulo: inst, icone: 'mail', tamanho: 'largo',
+    corpo: '<div style="display:flex;flex-direction:column;gap:12px">' + avisos + '<div class="erp-form">' +
+      '<div class="erp-campo s6"><label>Para' + (semEmail ? ' <span class="req">*</span>' : '') + '</label>' +
+        '<div style="display:flex;gap:8px;align-items:center"><input id="em-para" style="flex:1;min-width:0" value="' + esc(pv.para.join('; ')) + '"' +
+        (pode('extratos.conta_alterar') ? '' : ' readonly') + ' placeholder="banco@exemplo.com; outro@exemplo.com">' +
+        (pode('extratos.conta_alterar') ? '<button class="app-btn" id="em-salvar-dest" style="flex:none;white-space:nowrap">' + ic('save') + 'Salvar e-mail do banco</button>' : '') + '</div>' +
+        '<span class="dica">Separe vários e-mails com ponto e vírgula. Ao salvar, o endereço fica no cadastro do banco.</span></div>' +
+      (pv.cc.length ? '<div class="erp-campo s6"><label>Cópia (CC)</label><input value="' + esc(pv.cc.join('; ')) + '" readonly></div>' : '') +
+      '<details class="erp-campo s6"' + (pv.itens.length <= 6 ? ' open' : '') + '><summary style="cursor:pointer;font-weight:600;font-size:12px">Extratos solicitados (' + pv.itens.length + ')</summary><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">' +
+        pv.itens.map(i => '<span class="app-chip neutro">' + esc(i.nome) + ' · ' + esc(MESES[i.mes - 1]) + '</span>').join('') + '</div></details>' +
+      '<div class="erp-campo s6"><label>Assunto</label><input id="em-assunto" value="' + esc(pv.assunto) + '"></div>' +
+      '<div class="erp-campo s6"><label>Mensagem</label><textarea id="em-corpo" style="height:300px;padding:10px;line-height:1.55;resize:vertical">' + esc(pv.corpo) + '</textarea>' +
+        '<span class="dica">O texto pode ser editado aqui. Ao clicar, o Gmail de ' + esc(pv.remetente) + ' abre com a mensagem pronta: insira sua assinatura e envie por lá.</span></div>' +
+      '</div></div>',
+    rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button>' + '<button type="button" class="app-btn" id="em-copiar" title="Copia o assunto e a mensagem para colar onde preferir">' + ic('content_copy') + 'Copiar texto</button>' + '<button class="app-btn primario" id="em-enviar" title="Abre o Gmail com a mensagem pronta; o envio é feito por lá"' + (semEmail ? ' disabled' : '') + '>' + ic('mail') + (dup ? 'Abrir no Gmail (já solicitado)' : 'Abrir no Gmail') + '</button></div>'
+  });
+  const r = md.raiz, bt = r.querySelector('#em-salvar-dest');
+    r.querySelector('#em-copiar').onclick = () => { if (copiarTexto(r.querySelector('#em-assunto').value + '\n\n' + r.querySelector('#em-corpo').value)) toast('Texto copiado.', 'ok'); };
+  if (bt) bt.onclick = () => {
+    botaoOcupado(bt, true, '');
+    api('extratos.salvarEmailBanco', { instituicao: inst, emails: r.querySelector('#em-para').value })
+      .then(() => { md.fechar(); SOL.dados = null; toast('E-mail do banco salvo.', 'ok'); solicitarEmail(inst, itens, X); })
+      .catch(e => { botaoOcupado(bt, false); toast(msgErro(e), 'erro'); });
+  };
+  r.querySelector('#em-enviar').onclick = function () {
+    const b = this; botaoOcupado(b, true, '');
+    const gm = 'https://mail.google.com/mail/?view=cm&fs=1&authuser=' + encodeURIComponent(pv.remetente) + '&to=' + encodeURIComponent(pv.para.join(',')) + (pv.cc.length ? '&cc=' + encodeURIComponent(pv.cc.join(',')) : '') + '&su=' + encodeURIComponent(r.querySelector('#em-assunto').value) + '&body=' + encodeURIComponent(r.querySelector('#em-corpo').value);
+    window.open(gm, '_blank');
+    api('extratos.emailEnviar', { gmail: true, ano: D.ano, instituicao: inst, itens: itens, confirmarReenvio: !!dup, modeloId: X.modeloId, naoMarcar: !!X.naoMarcar, origem: X.origem || 'pendencias',
+      assunto: r.querySelector('#em-assunto').value, corpo: r.querySelector('#em-corpo').value })
+      .then(res => {
+        if (res.precisaConfirmar) { botaoOcupado(b, false); toast('Outra pessoa acabou de enviar este pedido. Reabra a prévia.', 'erro'); md.fechar(); return; }
+        md.fechar();
+        toast('Gmail aberto para ' + res.para.join(', ') + (res.marcados > 0 ? ' · ' + plural(res.marcados, 'item marcado', 'itens marcados') + ' como Solicitado' : ''), 'ok');
+        return recarregarDados().then(() => { if ($('#ext-corpo')) desenhar(); });
+      }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  };
+}
+function abrirHistoricoEmail() {
+  api('extratos.emailHistorico', { ano: D.ano }).then(l => modal({
+    titulo: 'Histórico de solicitações por e-mail', subtitulo: 'Exercício ' + D.ano, icone: 'history', tamanho: 'largo',
+    corpo: l.length ? '<div class="app-tablewrap"><table class="app-table"><thead><tr><th>Data</th><th>Banco</th><th>Para</th><th>Itens</th><th>Por</th><th>Status</th></tr></thead><tbody>' +
+      l.map(r => '<tr><td class="mono">' + esc(dataHoraBr(r.enviadoEm)) + '</td><td>' + esc(r.instituicao) + '</td><td>' + esc(r.para.join('; ')) + '</td><td>' + r.itens.length +
+        '</td><td>' + esc(r.enviadoPor) + '</td><td><span class="app-chip ' + (r.status === 'enviado' ? 'ok' : 'bad') + '">' + esc(r.status) + '</span>' + (r.erro ? '<div class="sub">' + esc(r.erro) + '</div>' : '') + '</td></tr>').join('') +
+      '</tbody></table></div>' : '<div class="app-vazio">Nenhuma solicitação enviada neste exercício.</div>',
+    rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button></div>'
+  })).catch(e => toast(msgErro(e), 'erro'));
+}
+
+  /* ------------------------------ página ------------------------------ */
+  ERP.registrar({
+    id: 'extratos', titulo: 'Controle de Extratos', perm: 'extratos.ver',
+    render: function (c) {
+      return api('extratos.carregar', { ano: anoEscolhido }).then(d => {
+        D = d; indexar(); sel.clear();
+        const anos = Array.from(new Set(d.anosDisponiveis.concat([d.ano, new Date().getFullYear(), new Date().getFullYear() + 1]))).sort((a, b) => b - a);
+        c.innerHTML = '<div class="app-page">' +
+          '<div class="app-pagehead ext-no-print"><div><div class="app-chip info">' + ic('account_balance') + 'FINANCEIRO</div>' +
+          '<h1 style="margin-top:8px">Controle de Extratos</h1><p>Extratos mensais de contas e aplicações para a auditoria. Clique na célula para avançar o status; duplo clique abre os detalhes.</p></div>' +
+          '<div class="row gap-2 wrap"><span class="muted" style="font-size:12px">Exercício</span><select id="ext-ano" class="app-sel cheio">' + anos.map(a => '<option' + (a === d.ano ? ' selected' : '') + '>' + a + '</option>').join('') + '</select>' +
+          '<button class="app-btn" id="ext-bkp" title="Baixar uma cópia (.json) das contas e dos registros do exercício">' + ic('download') + 'Backup</button>' +
+          '<button class="app-btn" id="ext-csv" title="Exportar a grade do ano (com os filtros atuais)">' + ic('csv') + 'Exportar CSV</button>' +
+          '<button class="app-btn" id="ext-imp" title="Imprimir ou salvar em PDF (A4 paisagem)">' + ic('print') + 'Imprimir</button></div></div>' +
+          '<div class="app-tabs ext-no-print" style="margin-bottom:0"><div class="abas" role="tablist">' +
+          [['grade', 'grid_on', 'Grade anual'], ['pend', 'notification_important', 'Pendências'], ['sol', 'mail', 'Solicitações'], ['contas', 'account_balance_wallet', 'Contas'], ['config', 'settings', 'Configurações']].map(a =>
+            '<button type="button" class="app-tab" data-aba="' + a[0] + '" aria-selected="' + (aba === a[0]) + '">' + ic(a[1]) + '<span>' + a[2] + '</span>' + (a[0] === 'pend' ? '<span id="ext-npend" class="app-chip bad" style="margin-left:4px"></span>' : '') + '</button>').join('') +
+          '</div></div><div id="ext-print" class="ext-print"></div><div id="ext-corpo"></div><div id="ext-print-rod" class="ext-print-rod"></div></div>';
+        $('#ext-ano').onchange = e => { anoEscolhido = Number(e.target.value); ERP.irPara('extratos'); };
+        $('#ext-bkp').onclick = exportarBackup; $('#ext-csv').onclick = exportarCsv; $('#ext-imp').onclick = imprimir;
+        $$('[data-aba]').forEach(b => b.onclick = () => irAba(b.dataset.aba));
+        desenhar();
+        const tip = $('#ext-tip');
+        return () => { tip.style.display = 'none'; };
+      });
+    }
+  });
+  function irAba(a) { aba = a; $$('[data-aba]').forEach(x => x.setAttribute('aria-selected', x.dataset.aba === a)); desenhar(); }
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && sel.size && $('#ext-grade') && !document.querySelector('.erp-modal-fundo')) { sel.clear(); tabelaGrade(); }
+  });
+
+  function pendencias() {
+    const out = [];
+    D.contas.filter(c => c.ativo !== false).forEach(c => {
+      for (let m = 1; m <= 12; m++) {
+        const r = reg(c.id, m); if (!r) continue;
+        if (st(r) === 'pendente' || r.emAtraso) out.push({ c, m, r, dias: r.dias, situacao: r.status === 'pendente' ? 'Pendente' : st(r) === 'pendente' ? 'Pendente (automático)' : 'Em atraso' });
+      }
+    });
+    return out.sort((a, b) => (b.dias == null ? -1 : b.dias) - (a.dias == null ? -1 : a.dias) || a.m - b.m);
+  }
+  function desenhar() {
+    const np = pendencias().length;
+    $('#ext-npend').textContent = np; $('#ext-npend').hidden = !np;
+    ERP.setContador('extratos', np);
+    $('#ext-tip').style.display = 'none';
+    if (aba === 'grade') grade(); else if (aba === 'pend') abaPendencias(); else if (aba === 'sol') abaSolicitacoes(); else if (aba === 'contas') abaContas(); else abaConfig();
+  }
+
+  /* ------------------------------ grade ------------------------------ */
+  function contasVisiveis() {
+    const q = semAcento(F.busca.trim()), ms = meses();
+    return ordenadas().filter(c => {
+      if (c.ativo === false && !F.inativas) return false;
+      if (q && semAcento(c.nome + ' ' + c.identificador + ' ' + c.instituicao).indexOf(q) < 0) return false;
+      if (F.tipo && c.tipo !== F.tipo) return false;
+      if (F.inst && c.instituicao !== F.inst) return false;
+      if (F.status && !ms.some(m => st(reg(c.id, m)) === F.status)) return false;
+      if (F.pend && !ms.some(m => { const r = reg(c.id, m); return r && (st(r) === 'pendente' || r.emAtraso); })) return false;
+      return true;
+    });
+  }
+  function grade() {
+    const insts = Array.from(new Set(D.contas.map(c => c.instituicao))).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const opt = (v, t, at) => '<option value="' + esc(v) + '"' + (String(at) === String(v) ? ' selected' : '') + '>' + esc(t) + '</option>';
+    const base = D.contas.filter(c => c.ativo !== false || F.inativas);
+    const nAv = [F.tipo, F.inst, F.status, F.mes].filter(Boolean).length + (F.inativas ? 1 : 0);
+    $('#ext-corpo').innerHTML = '<style>.kpi-link{cursor:pointer;transition:transform .12s}.kpi-link:hover{transform:translateY(-2px)}.kpi-link.on,.kpi-link:focus-visible{outline:2px solid var(--primary);outline-offset:1px}</style>' +
+      '<div class="g gap-4" id="ext-kpis" style="grid-template-columns:repeat(5,minmax(0,1fr))"></div>' +
+      '<div class="app-panel" style="gap:10px"><div class="erp-filtros" style="align-items:center">' +
+      '<div class="caixa-busca" style="flex:1;min-width:240px">' + ic('search') + '<input id="f-busca" type="search" placeholder="Conta, identificador ou instituição" value="' + esc(F.busca) + '"></div>' +
+      '<label class="ck"><input type="checkbox" id="f-pend"' + (F.pend ? ' checked' : '') + '> Só com pendência</label>' +
+      '<select class="app-sel" id="f-agrupar">' + opt('banco_tipo', 'Agrupar por: Banco › Tipo', F.agrupar) + opt('tipo', 'Agrupar por: Tipo', F.agrupar) + opt('instituicao', 'Agrupar por: Instituição', F.agrupar) + opt('', 'Sem agrupamento', F.agrupar) + '</select>' +
+      '<button type="button" class="app-btn" id="f-mais" title="Mostrar ou ocultar mais filtros" aria-expanded="' + (nAv > 0 || !!F.mais) + '">' + ic('tune', 16) + 'Filtros' + (nAv ? ' <span class="app-chip info">' + nAv + '</span>' : '') + '</button>' +
+      '<button class="app-btn" id="f-limpar" title="Limpar filtros">' + ic('close') + 'Limpar</button></div>' +
+      '<div id="f-avancado" class="erp-filtros" style="align-items:center' + (nAv > 0 || F.mais ? '' : ';display:none') + '">' +
+      '<select class="app-sel" id="f-tipo">' + opt('', 'Todos os tipos', F.tipo) + TIPOS.map(t => opt(t, t + ' (' + base.filter(c => c.tipo === t).length + ')', F.tipo)).join('') + '</select>' +
+      '<select class="app-sel" id="f-inst">' + opt('', 'Todas as instituições', F.inst) + insts.map(t => opt(t, t, F.inst)).join('') + '</select>' +
+      '<select class="app-sel" id="f-status">' + opt('', 'Qualquer status', F.status) + CICLO.map(s => opt(s, NOMES[s], F.status)).join('') + '</select>' +
+      '<select class="app-sel" id="f-mes">' + opt('', 'Ano completo', F.mes) + MESES_LONGOS.map((n, i) => opt(i + 1, n + (i + 1 === mesAtual() ? ' (atual)' : ''), F.mes)).join('') + '</select>' +
+      '<label class="ck"><input type="checkbox" id="f-inativas"' + (F.inativas ? ' checked' : '') + '> Mostrar inativas</label></div>' +
+      '<div id="f-chips" class="row gap-2 wrap" style="align-items:center"></div>' +
+      '<div class="app-legenda">' + CICLO.map(s => '<span><span class="bx ' + s + '" style="display:inline-flex;width:22px;height:18px;vertical-align:middle;margin-right:6px">' + (ICONE[s] ? ic(ICONE[s], 13) : '') + '</span>' + NOMES[s] + '</span>').join('') +
+      '<span><span class="bx atraso" style="display:inline-flex;width:30px;height:18px;vertical-align:middle;margin-right:6px">12d</span>Em atraso (&gt; ' + D.parametros.diasAtraso + ' dias)</span>' +
+      '<button type="button" class="app-btn" id="g-ajuda" title="Atalhos da grade">' + ic('help', 14) + 'Como usar a grade</button></div>' +
+      '<div id="ext-lote" class="ext-lote" hidden></div>' +
+      '<div class="ext-wrap" id="ext-wrap"><table class="ext-grade" id="ext-grade"></table></div>' +
+      '<div class="muted" id="ext-rod" style="font-size:12px"></div></div>' +
+      '<div class="ext-print-rod-anchor"></div>';
+    const liga = (id, k, ev) => $('#' + id).addEventListener(ev || 'change', e => { F[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; kpis(); tabelaGrade(); chipsFiltros(); });
+    liga('f-busca', 'busca', 'input'); liga('f-tipo', 'tipo'); liga('f-inst', 'inst'); liga('f-status', 'status'); liga('f-mes', 'mes'); liga('f-agrupar', 'agrupar'); liga('f-pend', 'pend');
+    $('#f-inativas').addEventListener('change', e => { F.inativas = e.target.checked; grade(); });
+    $('#f-limpar').onclick = limparFiltros;
+    $('#f-mais').onclick = () => { const a = $('#f-avancado'), abrir = a.style.display === 'none'; a.style.display = abrir ? '' : 'none'; F.mais = abrir; $('#f-mais').setAttribute('aria-expanded', abrir); };
+    $('#ext-kpis').onclick = e => { const c = e.target.closest('[data-kf]'); if (c) aplicarKpiFiltro(c.dataset.kf); };
+    $('#ext-kpis').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { const c = e.target.closest('[data-kf]'); if (c) { e.preventDefault(); aplicarKpiFiltro(c.dataset.kf); } } };
+    $('#g-ajuda').onclick = () => modal({ titulo: 'Como usar a grade', icone: 'help', tamanho: 'estreito', corpo: '<ul style="line-height:1.9;margin:0;padding-left:18px"><li><b>Clique</b> na célula: avança o status (não solicitado → solicitado → enviado → pendente).</li><li><b>Duplo clique</b> ou botão direito: abre os detalhes.</li><li><b>Ctrl+clique</b>: seleciona várias células para alterar de uma vez.</li><li>Clique no <b>mês</b> ou na <b>conta</b>: seleciona a coluna ou a linha inteira.</li><li><b>Esc</b> limpa a seleção.</li></ul>', rodape: '<div class="dir"><button class="app-btn primario" data-fechar>Entendi</button></div>' });
+    kpis(); tabelaGrade(); eventosGrade(); chipsFiltros();
+  }
+  function chipsFiltros() {
+    const el = $('#f-chips'); if (!el) return;
+    const itens = [];
+    if (F.busca.trim()) itens.push(['busca', 'Busca: ' + F.busca.trim()]);
+    if (F.tipo) itens.push(['tipo', 'Tipo: ' + (TIPO_CURTO[F.tipo] || F.tipo)]);
+    if (F.inst) itens.push(['inst', 'Instituição: ' + F.inst]);
+    if (F.status) itens.push(['status', 'Status: ' + NOMES[F.status]]);
+    if (F.mes) itens.push(['mes', 'Mês: ' + MESES_LONGOS[F.mes - 1]]);
+    if (F.pend) itens.push(['pend', 'Só com pendência']);
+    if (F.inativas) itens.push(['inativas', 'Inclui inativas']);
+    el.innerHTML = itens.length ? '<span class="muted" style="font-size:12px">Filtros ativos:</span>' + itens.map(x => '<button type="button" class="app-chip info" data-rm="' + x[0] + '" title="Remover este filtro" style="cursor:pointer;border:0">' + esc(x[1]) + ' ' + ic('close', 12) + '</button>').join('') : '';
+    $$('#f-chips [data-rm]').forEach(b => b.onclick = () => { const k = b.dataset.rm; F[k] = (k === 'pend' || k === 'inativas') ? false : ''; grade(); });
+    const nAv = [F.tipo, F.inst, F.status, F.mes].filter(Boolean).length + (F.inativas ? 1 : 0), mb = $('#f-mais');
+    if (mb) mb.innerHTML = ic('tune', 16) + 'Filtros' + (nAv ? ' <span class="app-chip info">' + nAv + '</span>' : '');
+  }
+  function aplicarKpiFiltro(s) {
+    F.status = (s === '' || F.status === s) ? '' : s;
+    F.pend = false;
+    const el = $('#f-status'); if (el) el.value = F.status;
+    const cp = $('#f-pend'); if (cp) cp.checked = false;
+    kpis(); tabelaGrade(); chipsFiltros();
+  }
+  function limparFiltros() { F.busca = ''; F.tipo = ''; F.inst = ''; F.status = ''; F.mes = ''; F.pend = false; F.inativas = false; grade(); }
+
+  function calcKpis() {
+    const sv = F.status, pv = F.pend; F.status = ''; F.pend = false; const cs = contasVisiveis(); F.status = sv; F.pend = pv; const ms = meses(), k = { vazio: 0, solicitado: 0, enviado: 0, pendente: 0, na: 0 }; let atr = 0;
+    const lim = mesAtual();
+    cs.forEach(c => ms.forEach(m => { const r = reg(c.id, m), s = st(r); if (m < lim || r) { k[s]++; if (r && r.emAtraso && s !== 'pendente') atr++; } }));
+    const cons = k.vazio + k.solicitado + k.enviado + k.pendente, pct = cons ? Math.round(100 * k.enviado / cons) : 0;
+    return Object.assign({}, k, { cons: cons, pct: pct, atrasos: atr, contas: cs.length });
+  }
+  function kpis() {
+    if (!$('#ext-kpis')) return;
+    const k = calcKpis();
+    const card = (cls, rot, i, n, sub, f) => '<div class="app-kpi ' + cls + (f === undefined ? '' : ' kpi-link' + (F.status === f ? ' on' : '')) + '"' + (f === undefined ? '' : ' data-kf="' + f + '" role="button" tabindex="0" title="' + (F.status === f ? 'Clique para remover o filtro' : 'Filtrar a grade por este status') + '"') + '><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + n + '</div><div class="sub">' + sub + '</div></div>';
+    $('#ext-kpis').innerHTML =
+      card('hero', 'Concluído', 'task_alt', k.pct + '%', milhar(k.enviado) + ' de ' + milhar(k.cons) + ' · ' + (F.mes ? MESES_LONGOS[F.mes - 1] : 'meses encerrados de ' + D.ano) + '<div class="app-progress" style="margin-top:8px;background:rgba(255,255,255,.15)"><i style="width:' + k.pct + '%;background:#93C5FD"></i></div>') +
+      card('', 'Enviados', 'check_circle', milhar(k.enviado), 'arquivados', 'enviado') +
+      card('', 'Solicitados', 'schedule', milhar(k.solicitado), k.atrasos ? '<b style="color:var(--bad)">' + plural(k.atrasos, 'em atraso', 'em atraso') + '</b>' : 'aguardando o banco', 'solicitado') +
+      card(k.pendente ? 'an-kpi-bad' : '', 'Pendentes', 'priority_high', milhar(k.pendente), 'exigem cobrança', 'pendente') +
+      card('', 'Não solicitados', 'radio_button_unchecked', milhar(k.vazio), 'em meses já encerrados', 'vazio');
+  }
+
+  function tabelaGrade() {
+    if (!$('#ext-grade')) return;
+    const cs = contasVisiveis(), ms = meses(), at = mesAtual();
+    let h = '<thead><tr><th class="conta">Conta / instituição <span class="app-chip neutro">' + cs.length + '</span></th>' +
+      ms.map(m => '<th class="' + (m === at ? 'cur' : '') + '"><button type="button" data-colmes="' + m + '" title="Selecionar ' + MESES_LONGOS[m - 1] + ' para preencher em lote">' + MESES[m - 1] + '</button>' + (m === at ? '<span class="tag">atual</span>' : '') + '</th>').join('') + '</tr></thead><tbody>';
+    const linha = (c, nivel) => {
+      h += '<tr><th class="conta"' + (nivel === 2 ? ' style="padding-left:34px"' : '') + '><button type="button" class="nm" data-linconta="' + c.id + '" title="' + esc(c.nome) + ' — selecionar a linha inteira">' + esc(c.nome) + '</button>' +
+        '<small>' + esc(c.identificador || (F.agrupar === 'banco_tipo' ? c.tipo : c.tipo)) + (c.ativo === false ? ' · <b style="color:var(--bad)">inativa</b>' : '') + '</small></th>';
+      ms.forEach(m => {
+        const r = reg(c.id, m), s = st(r), atr = r && r.emAtraso && s === 'solicitado', k = c.id + '|' + m;
+        h += '<td class="cel' + (m === at ? ' cur' : '') + '" data-k="' + k + '"><div class="bx ' + (atr ? 'atraso' : s) + (r && r.obs ? ' obs' : '') + (sel.has(k) ? ' sel' : '') + (gravando.has(k) ? ' gravando' : '') + '">' +
+          (atr ? ic('schedule', 13) + r.dias + 'd' : ICONE[s] ? ic(ICONE[s]) : '') + '</div></td>';
+      });
+      h += '</tr>';
+    };
+    const agruparPor = (lista, campo) => { const g = {}; lista.forEach(c => { const k = c[campo] || '—'; (g[k] = g[k] || []).push(c); }); return g; };
+    const ordTipos = ks => TIPOS.filter(t => ks.indexOf(t) >= 0).concat(ks.filter(k => TIPOS.indexOf(k) < 0));
+    const ordAlfa = ks => ks.slice().sort((a, b) => (a === 'Outros') - (b === 'Outros') || a.localeCompare(b, 'pt-BR'));
+    const cab = (chave, rotulo, lista, nivel) => {
+      let env = 0, tot = 0, pend = 0;
+      lista.forEach(c => ms.forEach(m => { const r = reg(c.id, m), s = st(r); if (s !== 'na' && m < at) { tot++; if (s === 'enviado') env++; } if (r && (s === 'pendente' || r.emAtraso)) pend++; }));
+      const rec = recolhidos.has(chave);
+      h += '<tr class="grp" data-grp="' + esc(chave) + '"><td colspan="' + (ms.length + 1) + '"' + (nivel === 2 ? ' style="padding-left:34px;font-weight:600"' : '') + '>' + ic(rec ? 'chevron_right' : 'expand_more', 16) + ' ' +
+        (nivel === 2 ? '<span class="app-chip neutro">' + esc(rotulo) + '</span>' : esc(rotulo)) +
+        '<span class="r">' + plural(lista.length, 'conta', 'contas') + ' · ' + (tot ? Math.round(100 * env / tot) : 0) + '% enviado' + (pend ? ' · <span style="color:var(--bad)">' + plural(pend, 'pendência', 'pendências') + '</span>' : '') + '</span></td></tr>';
+      return rec;
+    };
+    if (F.agrupar === 'banco_tipo') {
+      const bancos = agruparPor(cs, 'instituicao');
+      ordAlfa(Object.keys(bancos)).forEach(b => {
+        if (cab(b, b, bancos[b], 1)) return;
+        const tipos = agruparPor(bancos[b], 'tipo');
+        ordTipos(Object.keys(tipos)).forEach(t => { if (cab(b + ' › ' + t, TIPO_CURTO[t] || t, tipos[t], 2)) return; tipos[t].forEach(c => linha(c, 2)); });
+      });
+    } else if (F.agrupar) {
+      const grupos = agruparPor(cs, F.agrupar);
+      (F.agrupar === 'tipo' ? ordTipos(Object.keys(grupos)) : ordAlfa(Object.keys(grupos))).forEach(g => { if (!cab(g, g, grupos[g], 1)) grupos[g].forEach(c => linha(c, 1)); });
+    } else cs.forEach(c => linha(c, 1));
+    if (!cs.length) h += '<tr><td colspan="' + (ms.length + 1) + '"><div class="app-vazio">Nenhuma conta com esses filtros. <button class="app-btn" data-limpar style="margin-left:8px">Limpar filtros</button></div></td></tr>';
+    $('#ext-grade').innerHTML = h + '</tbody>';
+    rodape();
+    barraLote();
+  }
+
+  function eventosGrade() {
+    const tab = $('#ext-grade'), tip = $('#ext-tip');
+    let ultimo = 0, timer = null;
+    tab.addEventListener('click', e => {
+      if (e.target.closest('[data-limpar]')) { limparFiltros(); return; }
+      const g = e.target.closest('[data-grp]'); if (g) { const k = g.dataset.grp; recolhidos.has(k) ? recolhidos.delete(k) : recolhidos.add(k); tabelaGrade(); return; }
+      const cm = e.target.closest('[data-colmes]'); if (cm) { if (!pode('extratos.status')) return; sel.clear(); contasVisiveis().forEach(c => sel.add(c.id + '|' + cm.dataset.colmes)); tabelaGrade(); toast(MESES_LONGOS[cm.dataset.colmes - 1] + ' selecionado. Escolha o status na barra acima da grade.'); return; }
+      const lc = e.target.closest('[data-linconta]'); if (lc) { if (!pode('extratos.status')) return; sel.clear(); meses().forEach(m => sel.add(lc.dataset.linconta + '|' + m)); tabelaGrade(); toast('Conta selecionada. Escolha o status na barra acima da grade.'); return; }
+      const cel = e.target.closest('td.cel'); if (!cel) return;
+      tip.style.display = 'none';
+      const k = cel.dataset.k;
+      if (e.ctrlKey || e.metaKey || e.shiftKey) { if (!pode('extratos.status')) return; sel.has(k) ? sel.delete(k) : sel.add(k); cel.firstElementChild.classList.toggle('sel'); barraLote(); return; }
+      const agora = Date.now();
+      if (agora - ultimo < 230) { clearTimeout(timer); ultimo = 0; detalhes(k); return; }
+      ultimo = agora;
+      timer = setTimeout(() => { ultimo = 0; if (pode('extratos.status')) avancar(k); else detalhes(k); }, 230);
+    });
+    tab.addEventListener('contextmenu', e => { const cel = e.target.closest('td.cel'); if (!cel) return; e.preventDefault(); detalhes(cel.dataset.k); });
+    tab.addEventListener('mouseover', e => {
+      const cel = e.target.closest('td.cel'); if (!cel) { tip.style.display = 'none'; return; }
+      const [cid, m] = cel.dataset.k.split('|'), c = conta(cid), r = reg(cid, Number(m)), s = st(r);
+      tip.innerHTML = '<b>' + esc(c.nome) + '</b><br>' + MESES_LONGOS[m - 1] + '/' + D.ano + ' · <b>' + NOMES[s] + '</b>' + (r && r.emAtraso ? ' (há ' + r.dias + ' dias)' : '') +
+        (r && r.dataSolic ? '<br>Solicitado em ' + dataBr(r.dataSolic) : '') + (r && r.dataReceb ? '<br>Recebido em ' + dataBr(r.dataReceb) : '') +
+        (r && r.responsavel ? '<br>Responsável: ' + esc(r.responsavel) : '') + (r && r.obs ? '<br>Obs.: ' + esc(r.obs) : '') +
+        (r ? '<br><span style="opacity:.7">Alterado por ' + esc(quem(r.atualizadoPor)) + ' em ' + esc(dataHoraBr(r.atualizadoEm)) + '</span>' : '') +
+        '<br><span style="opacity:.7">Clique: avançar status · Duplo clique: detalhes</span>';
+      const b = cel.getBoundingClientRect();
+      tip.style.display = 'block';
+      tip.style.left = Math.min(window.innerWidth - 290, b.left) + 'px';
+      tip.style.top = (b.bottom + 6 + 120 > window.innerHeight ? b.top - tip.offsetHeight - 6 : b.bottom + 6) + 'px';
+    });
+    tab.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    $('#ext-wrap').addEventListener('scroll', () => { tip.style.display = 'none'; }, { passive: true });
+  }
+
+  /** Clique simples: avança o status e grava na hora (com controle de versão). */
+  function avancar(k) {
+    const [cid, ms] = k.split('|'), m = Number(ms), r = reg(cid, m);
+    const novo = CICLO[(CICLO.indexOf(r ? r.status : 'vazio') + 1) % CICLO.length];
+    aplicarLocal(cid, m, novo); fila.add(k);        // a célula já muda na tela
+    kpis(); desenharParcial(); agendarEnvio();      // e a gravação no Drive vai logo depois, em segundo plano
+  }
+  /** Gravação confirmada pelo servidor (detalhes, "Marcar enviado"). Espera a fila terminar para não dar conflito de versão. */
+  function gravar(itens, chaves) {
+    chaves.forEach(k => gravando.add(k)); if ($('#ext-grade')) tabelaGrade();
+    return tudoSalvo().then(() => {
+      itens.forEach(it => { it.rev = SREV[it.contaId + '|' + it.mes] || 0; });
+      return api('extratos.gravar', { ano: D.ano, itens: itens });
+    }).then(res => {
+      chaves.forEach(k => gravando.delete(k));
+      res.registros.forEach(guardar);
+      kpis(); desenharParcial(); return res;
+    }).catch(e => {
+      chaves.forEach(k => gravando.delete(k)); if ($('#ext-grade')) tabelaGrade();
+      toast(msgErro(e) + (e.tipo === 'ErroConflito' ? ' Clique em "Recarregar página" no menu.' : ''), 'erro');
+      return null;
+    });
+  }
+  function desenharParcial() {
+    const np = pendencias().length; $('#ext-npend').textContent = np; $('#ext-npend').hidden = !np; ERP.setContador('extratos', np);
+    if (aba === 'grade') tabelaGrade(); else desenhar();
+  }
+
+  /* ------------------------------ lote ------------------------------ */
+  function barraLote() {
+    const b = $('#ext-lote'); if (!b) return;
+    b.hidden = !sel.size;
+    if (!sel.size) return;
+    b.innerHTML = '<b>' + plural(sel.size, 'célula selecionada', 'células selecionadas') + ' — aplicar:</b>' +
+      CICLO.slice(1).concat(['vazio']).map(s => '<button class="app-btn" data-lote="' + s + '">' + (ICONE[s] ? ic(ICONE[s]) : ic('backspace')) + (s === 'vazio' ? 'Limpar' : NOMES[s]) + '</button>').join('') +
+      '<button class="app-btn" data-cancela style="margin-left:auto">' + ic('close') + 'Cancelar seleção</button>';
+    $$('[data-lote]', b).forEach(x => x.onclick = () => lote(x.dataset.lote));
+    b.querySelector('[data-cancela]').onclick = () => { sel.clear(); tabelaGrade(); };
+  }
+  function lote(status) {
+    const ks = Array.from(sel);
+    sel.clear();
+    ks.forEach(k => { const [cid, m] = k.split('|'); aplicarLocal(cid, Number(m), status); });   // pinta na hora
+    kpis(); desenharParcial(); gravando.clear(); ks.forEach(k => gravando.add(k));
+    tudoSalvo().then(() => {
+      const itens = ks.map(k => { const [cid, m] = k.split('|'); return { contaId: cid, mes: Number(m), rev: SREV[k] || 0 }; });
+      return api('extratos.lote', { ano: D.ano, alvos: itens, status: status });
+    }).then(res => {
+      ks.forEach(k => gravando.delete(k)); res.registros.forEach(guardar); kpis(); desenharParcial();
+      toast(plural(ks.length, 'célula atualizada', 'células atualizadas') + ': ' + (status === 'vazio' ? 'limpas' : NOMES[status]) + '.', 'ok', { rotulo: 'Desfazer', fn: () => desfazer(res) });
+    }).catch(e => {
+      ks.forEach(k => gravando.delete(k)); toast(msgErro(e) + ' A tela foi recarregada com o que está no Drive.', 'erro');
+      return recarregarDados().then(() => { if ($('#ext-corpo')) desenhar(); });
+    });
+  }
+  function desfazer(res) {
+    const revs = {}; res.registros.forEach(r => { revs[r.id] = r.ativo === false ? 0 : r.rev; });
+    api('extratos.desfazer', { ano: D.ano, antes: res.antes, revAtuais: revs }).then(r2 => { r2.registros.forEach(guardar); kpis(); desenharParcial(); toast('Alteração desfeita.', 'ok'); })
+      .catch(e => toast(msgErro(e), 'erro'));
+  }
+
+  /* ------------------------------ detalhes (modal) ------------------------------ */
+  function detalhes(k) {
+    const [cid, ms] = k.split('|'), m = Number(ms), c = conta(cid), r = reg(cid, m) || { status: 'vazio', dataSolic: '', dataReceb: '', responsavel: '', obs: '', rev: 0 };
+    const ed = pode('extratos.status');
+    let status = r.status;
+    const corpo = (r.emAtraso ? '<div class="erp-aviso bad">' + ic('schedule') + '<span>Solicitado há ' + r.dias + ' dias, acima do limite de ' + D.parametros.diasAtraso + ' dias.</span></div>' : '') +
+      '<div class="erp-campo"><label>Status</label><div class="app-seg" id="d-seg">' + CICLO.map(s => '<button type="button" data-v="' + s + '" aria-pressed="' + (s === status) + '"' + (ed ? '' : ' disabled') + '>' + NOMES[s] + '</button>').join('') + '</div></div>' +
+      '<div class="erp-form"><div class="erp-campo s3"><label>Solicitado em</label><input type="date" id="d-sol" value="' + esc(r.dataSolic) + '"' + (ed ? '' : ' disabled') + '></div>' +
+      '<div class="erp-campo s3"><label>Recebido em</label><input type="date" id="d-rec" value="' + esc(r.dataReceb) + '"' + (ed ? '' : ' disabled') + '></div>' +
+      '<div class="erp-campo s6"><label>Responsável</label><input id="d-resp" value="' + esc(r.responsavel || D.parametros.responsavelPadrao || '') + '"' + (ed ? '' : ' disabled') + '></div>' +
+      '<div class="erp-campo s6"><label>Observação <small class="muted">aparece na grade como ponto azul</small></label><textarea id="d-obs" placeholder="Anotações relevantes: contato no banco, protocolo, lembretes..."' + (ed ? '' : ' disabled') + '>' + esc(r.obs) + '</textarea></div></div>' +
+      '<div class="muted" style="font-size:12px">' + ic('history', 14) + ' ' + (r.atualizadoEm ? 'Última alteração por ' + esc(quem(r.atualizadoPor)) + ' em ' + esc(dataHoraBr(r.atualizadoEm)) : 'Sem alterações registradas') + '</div>';
+    const md = modal({ titulo: c.nome, subtitulo: MESES_LONGOS[m - 1] + '/' + D.ano + ' · ' + c.instituicao + (c.identificador ? ' · ' + c.identificador : ''), icone: 'receipt_long', corpo: corpo,
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>' + (ed ? 'Cancelar' : 'Fechar') + '</button>' + (ed ? '<button class="app-btn primario" data-salvar>' + ic('save') + 'Salvar</button>' : '') + '</div>' });
+    const f = md.raiz;
+    $$('#d-seg button', f).forEach(b => b.onclick = () => {
+      status = b.dataset.v; $$('#d-seg button', f).forEach(x => x.setAttribute('aria-pressed', x === b));
+      if (status === 'solicitado' && !$('#d-sol', f).value) $('#d-sol', f).value = hojeIso();
+      if (status === 'enviado' && !$('#d-rec', f).value) $('#d-rec', f).value = hojeIso();
+    });
+    const bs = f.querySelector('[data-salvar]');
+    if (bs) {
+      bs.onclick = () => {
+        botaoOcupado(bs, true);
+        gravar([{ contaId: cid, mes: m, rev: r.rev || 0, status: status, dataSolic: $('#d-sol', f).value, dataReceb: $('#d-rec', f).value,
+          responsavel: $('#d-resp', f).value.trim(), obs: $('#d-obs', f).value.trim() }], [k]).then(res => { botaoOcupado(bs, false); if (res) { md.fechar(); toast('Registro salvo.', 'ok'); } });
+      };
+      f.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) bs.click(); });
+    }
+  }
+
+  /* ------------------------------ pendências ------------------------------ */
+  function abaPendencias() {
+    const lista = pendencias();
+    const q = semAcento(P.busca.trim());
+    const filtrada = q ? lista.filter(p => semAcento(p.c.nome + ' ' + p.c.instituicao + ' ' + p.c.identificador).indexOf(q) >= 0) : lista;
+    let aguardando = 0;
+    Object.keys(REG).forEach(k => { const r = REG[k]; const c = conta(r.contaId); if (c && c.ativo !== false && r.status === 'solicitado' && !r.emAtraso) aguardando++; });
+    const antiga = lista.find(p => p.dias != null);
+    const at = mesAtual(), ativas = D.contas.filter(c => c.ativo !== false);
+    let prog = '', envT = 0, totT = 0, completos = 0;
+    for (let m = 1; m <= 12; m++) {
+      let env = 0, tot = 0;
+      ativas.forEach(c => { const s = st(reg(c.id, m)); if (s === 'na') return; tot++; if (s === 'enviado') env++; });
+      if (m < at) { envT += env; totT += tot; if (tot && env === tot) completos++; }
+      const p = tot ? Math.round(env / tot * 100) : 0;
+      prog += '<div class="ext-prog ' + (m === at ? 'atual' : m > at ? 'futuro' : p < 90 ? 'alerta' : '') + '" title="' + MESES_LONGOS[m - 1] + ': ' + env + ' de ' + tot + '"><span class="rot">' + MESES[m - 1] + '</span><span class="tr"><i style="width:' + p + '%"></i></span><span class="pc">' + p + '%</span></div>';
+    }
+    const fechados = Math.max(0, Math.min(at - 1, 12));
+    const card = (cls, rot, i, n, sub) => '<div class="c4 app-kpi ' + cls + '"><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + n + '</div><div class="sub">' + sub + '</div></div>';
+    $('#ext-corpo').innerHTML =
+      '<div class="g gap-4">' + card(lista.length ? 'an-kpi-bad' : '', 'Pendências em aberto', 'notifications_active', lista.length, lista.length ? 'exigem cobrança junto às instituições' : 'nenhuma cobrança necessária') +
+      card('', 'Mais antiga', 'event', antiga ? plural(antiga.dias, 'dia', 'dias') : '—', antiga ? esc(antiga.c.nome) + ' · ' + MESES[antiga.m - 1] : 'sem solicitações em atraso') +
+      card('', 'Solicitados no prazo', 'schedule', aguardando, 'dentro de ' + D.parametros.diasAtraso + ' dias') + '</div>' +
+      '<div class="g gap-4"><div class="c8 app-panel"><div class="cab"><div><div class="t">Lista de pendências <span class="app-chip bad">' + plural(lista.length, 'registro', 'registros') + '</span></div><div class="s">Solicitações sem retorno há mais de ' + D.parametros.diasAtraso + ' dias e extratos marcados como pendentes.</div></div>' +
+      '<div class="row gap-2 wrap"><div class="caixa-busca">' + ic('search') + '<input id="p-busca" type="search" placeholder="Filtrar por conta ou banco..." value="' + esc(P.busca) + '"></div>' +
+      '<button class="app-btn" id="p-csv" title="Exportar pendências (.csv)">' + ic('download') + 'CSV</button>' +
+      '<button class="app-btn" id="p-copiar" title="Copia um texto pronto, agrupado por banco, para colar no e-mail de cobrança">' + ic('content_copy') + 'Copiar texto de cobrança</button><button class="app-btn" id="p-hist" title="Solicitações de extrato enviadas por e-mail">' + ic('history') + 'Histórico de e-mails</button></div></div>' +
+      '<div id="p-tabela"></div>' +
+      '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('campaign') + '</div><div><div class="tt">Instruções de escalada</div><p>' + esc(D.parametros.textoEscalada) + '</p>' +
+      '<button class="app-btn" data-ir-config style="margin-top:8px">' + ic('settings') + 'Editar em Configurações</button></div></div></div></div>' +
+      '<div class="c4 app-panel"><div class="cab"><div><div class="t">Progresso por mês</div><div class="s">' + D.ano + ' · % de extratos enviados (contas ativas)</div></div></div>' +
+      '<div class="col gap-2">' + prog + '</div><div class="app-progress"><i style="width:' + (totT ? Math.round(100 * envT / totT) : 0) + '%"></i></div>' +
+      '<div class="row between" style="font-size:12px"><span class="muted">Consolidado dos meses encerrados</span><b>' + (totT ? (100 * envT / totT).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) : 0) + '%</b></div>' +
+      '<div class="row between" style="font-size:12px"><span class="muted">Meses 100% concluídos</span><b>' + completos + ' de ' + fechados + '</b></div>' +
+      '<div class="row between" style="font-size:12px"><span class="muted">Contas ativas auditadas</span><b>' + plural(ativas.length, 'conta', 'contas') + '</b></div></div></div>';
+    tabelaPend(lista, filtrada);
+    $('#p-busca').addEventListener('input', e => { P.busca = e.target.value; const l = pendencias(), qq = semAcento(P.busca.trim()); tabelaPend(l, qq ? l.filter(p => semAcento(p.c.nome + ' ' + p.c.instituicao + ' ' + p.c.identificador).indexOf(qq) >= 0) : l); });
+    $('[data-ir-config]').onclick = () => irAba('config');
+    $('#p-csv').onclick = exportarCsvPend;
+  $('#p-hist').onclick = abrirHistoricoEmail;
+    $('#p-copiar').onclick = () => {
+      if (!lista.length) { toast('Não há pendências para cobrar.'); return; }
+      const porInst = {};
+      lista.forEach(p => { (porInst[p.c.instituicao] = porInst[p.c.instituicao] || []).push(p); });
+      const canal = {}; (D.instituicoes || []).forEach(i => { canal[i.nome] = i.canalSolicitacao; });
+      let txt = 'Cobrança de extratos bancários — ' + dataBr(hojeIso()) + '\n';
+      Object.keys(porInst).sort((a, b) => a.localeCompare(b, 'pt-BR')).forEach(inst => {
+        txt += '\n' + inst + (canal[inst] ? ' (' + canal[inst] + ')' : '') + '\n';
+        porInst[inst].forEach(p => { txt += '  • ' + p.c.nome + (p.c.identificador ? ' (' + p.c.identificador + ')' : '') + ' — ' + MESES_LONGOS[p.m - 1] + '/' + D.ano + (p.r.dataSolic ? ' · solicitado em ' + dataBr(p.r.dataSolic) + ' (' + plural(p.dias, 'dia', 'dias') + ')' : '') + '\n'; });
+      });
+      if (copiarTexto(txt)) toast('Texto de cobrança copiado (' + plural(lista.length, 'item', 'itens') + '). Cole no e-mail.', 'ok');
+      else modal({ titulo: 'Texto de cobrança', icone: 'content_copy', corpo: '<textarea style="width:100%;min-height:260px" class="mono">' + esc(txt) + '</textarea>', rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button></div>' });
+    };
+  }
+  const PD_CSS = '<style>' + [
+    '.pd-barra{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 4px}',
+    '.pd-grupo{border:1px solid var(--outline-variant);border-radius:12px;margin-top:10px;overflow:hidden;background:var(--container)}',
+    '.pd-cab{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--low)}',
+    '.pd-tog{display:flex;align-items:center;gap:6px;background:none;border:0;color:var(--on-surface);font:inherit;font-size:15px;cursor:pointer;padding:4px 8px;border-radius:8px}',
+    '.pd-tog:hover{background:var(--high)}',
+    '.pd-grupo .app-tablewrap{border:0;border-radius:0;margin:0}'
+  ].join('') + '</style>';
+  function tabelaPend(lista, filtrada) {
+    const alvo = $('#p-tabela'); if (!alvo) return;
+    if (!lista.length) { alvo.innerHTML = '<div class="app-vazio">' + ic('verified') + '<br>Nenhuma pendência em aberto. Todos os extratos solicitados estão dentro do prazo.</div>'; return; }
+    if (!filtrada.length) { alvo.innerHTML = '<div class="app-vazio">Nenhuma pendência corresponde à busca.</div>'; return; }
+    P.fechados = P.fechados || new Set();
+    const grupos = {};
+    filtrada.forEach(p => { (grupos[p.c.instituicao] = grupos[p.c.instituicao] || []).push(p); });
+    const maxDias = g => g.reduce((mx, p) => Math.max(mx, p.dias == null ? -1 : p.dias), -1);
+    const nomes = Object.keys(grupos).sort((x, y) => maxDias(grupos[y]) - maxDias(grupos[x]) || x.localeCompare(y, 'pt-BR'));
+    const podeSol = pode('extratos.solicitar'), podeSt = pode('extratos.status');
+    const linha = p => '<tr><td><b>' + esc(p.c.nome) + '</b>' + (p.c.identificador ? '<div class="sub">' + esc(p.c.identificador) + '</div>' : '') + '</td><td>' + esc(TIPO_CURTO[p.c.tipo] || p.c.tipo) + '</td><td class="mono">' + MESES[p.m - 1] + '/' + D.ano + '</td>' +
+      '<td class="mono">' + (dataBr(p.r.dataSolic) || '-') + '</td><td>' + (p.dias == null ? '-' : '<span class="app-chip ' + (p.dias > D.parametros.diasAtraso ? 'bad' : 'warn') + '">' + plural(p.dias, 'dia', 'dias') + '</span>') + '</td>' +
+      '<td><span class="app-chip ' + (p.situacao === 'Em atraso' ? 'warn' : 'bad') + '">' + p.situacao + '</span></td>' +
+      '<td class="nowrap">' + (podeSt ? '<button class="app-btn" data-env="' + p.c.id + '|' + p.m + '" style="height:30px" title="Marcar este extrato como recebido">' + ic('check') + 'Marcar enviado</button> ' : '') +
+      '<button class="btn-mini" data-det="' + p.c.id + '|' + p.m + '" title="Ver detalhes e histórico" aria-label="Ver detalhes">' + ic('visibility') + '</button></td></tr>';
+    alvo.innerHTML = PD_CSS + '<div class="pd-barra"><span class="muted" style="font-size:12px">' + plural(nomes.length, 'banco', 'bancos') + ' com pendência · do mais atrasado ao mais recente</span><span style="flex:1"></span>' +
+      '<button type="button" class="app-btn" id="pd-abrir">Expandir todos</button><button type="button" class="app-btn" id="pd-fechar">Recolher todos</button></div>' +
+      nomes.map(inst => {
+        const g = grupos[inst], aberto = !P.fechados.has(inst), mx = maxDias(g);
+        return '<section class="pd-grupo"><header class="pd-cab"><button type="button" class="pd-tog" data-tog="' + esc(inst) + '" aria-expanded="' + aberto + '" title="Mostrar ou ocultar as contas deste banco">' + ic(aberto ? 'expand_more' : 'chevron_right', 18) + '<b>' + esc(inst) + '</b></button>' +
+          '<span class="app-chip bad">' + plural(g.length, 'pendência', 'pendências') + '</span>' + (mx >= 0 ? '<span class="app-chip ' + (mx > D.parametros.diasAtraso ? 'bad' : 'warn') + '">mais antiga: ' + plural(mx, 'dia', 'dias') + '</span>' : '') + '<span style="flex:1"></span>' +
+          (podeSol ? '<button type="button" class="app-btn primario" data-sol="' + esc(inst) + '" title="Abre a mensagem de cobrança com todas as pendências deste banco">' + ic('mail') + 'Solicitar tudo (' + g.length + ')</button>' : '') + '</header>' +
+          (aberto ? '<div class="app-tablewrap"><table class="app-table"><thead><tr><th>Conta</th><th>Tipo</th><th>Mês ref.</th><th>Solicitado em</th><th>Dias</th><th>Situação</th><th></th></tr></thead><tbody>' + g.map(linha).join('') + '</tbody></table></div>' : '') + '</section>';
+      }).join('');
+    $$('[data-tog]', alvo).forEach(b => b.onclick = () => { const k = b.dataset.tog; if (P.fechados.has(k)) P.fechados.delete(k); else P.fechados.add(k); tabelaPend(lista, filtrada); });
+    alvo.querySelector('#pd-abrir').onclick = () => { P.fechados.clear(); tabelaPend(lista, filtrada); };
+    alvo.querySelector('#pd-fechar').onclick = () => { nomes.forEach(n => P.fechados.add(n)); tabelaPend(lista, filtrada); };
+    $$('[data-env]', alvo).forEach(b => b.onclick = () => {
+      const [cid, m] = b.dataset.env.split('|'), r = reg(cid, Number(m)); botaoOcupado(b, true, '');
+      gravar([{ contaId: cid, mes: Number(m), rev: r ? r.rev : 0, status: 'enviado' }], [b.dataset.env]).then(res => {
+        if (res) toast(conta(cid).nome + ' · ' + MESES[m - 1] + ' marcado como enviado.', 'ok', { rotulo: 'Desfazer', fn: () => desfazer(res) });
+      });
+    });
+    $$('[data-det]', alvo).forEach(b => b.onclick = () => detalhes(b.dataset.det));
+  }
+
+  /* ------------------------------ contas ------------------------------ */
+  function abaContas() {
+    const edA = pode('extratos.conta_alterar'), edI = pode('extratos.conta_incluir');
+    $('#ext-corpo').innerHTML = '<div class="app-panel"><div class="cab"><div><div class="t">Gerenciamento de contas e custódias <span class="app-chip neutro" id="c-chip"></span></div>' +
+      '<div class="s">Cadastre, ordene e defina quais contas participam do fluxo de conciliação mensal.</div></div>' +
+      '<div class="row gap-2 wrap"><div class="caixa-busca">' + ic('search') + '<input id="c-busca" type="search" placeholder="Filtrar por nome ou código..." value="' + esc(C.busca) + '"></div>' +
+      '<label class="ck row gap-2" style="font-size:12px"><input type="checkbox" id="c-inat"' + (C.inativas ? ' checked' : '') + '> Mostrar inativas</label>' +
+      (edA ? '<button class="app-btn" id="c-ord" title="Reorganiza a lista: Conta Corrente, Poupança e Investimento">' + ic('swap_vert') + 'Reordenar por tipo</button>' : '') + (edI ? '<button class="app-btn primario" id="c-nova">' + ic('add') + 'Nova conta</button>' : '') + '</div></div></div>' +
+      '<div class="g gap-4"><div class="c8 app-panel" id="c-lista"></div><div class="c4 app-panel" id="c-painel"></div></div>' +
+      '<div class="muted" style="font-size:12px">A ordem definida aqui é a mesma das linhas da Grade anual. Desativar mantém o histórico; excluir apaga a conta e todos os registros dela' + (pode('extratos.conta_excluir') ? '' : ' (só o Administrador)') + '.</div>';
+    $('#c-busca').addEventListener('input', e => { C.busca = e.target.value; listaContas(); });
+    $('#c-inat').addEventListener('change', e => { C.inativas = e.target.checked; listaContas(); });
+    if ($('#c-nova')) $('#c-nova').onclick = () => { C.edita = 'nova'; C.tipo = 'Conta Corrente'; listaContas(); painelConta(); };
+    if ($('#c-ord')) $('#c-ord').onclick = reordenarPorTipo;
+    listaContas(); painelConta();
+  }
+  function listaContas() {
+    const ed = pode('extratos.conta_alterar'), adm = pode('extratos.conta_excluir'), q = semAcento(C.busca.trim());
+    const n = {}; Object.keys(REG).forEach(k => { const cid = k.split('|')[0]; n[cid] = (n[cid] || 0) + 1; });
+    const lista = ordenadas().filter(c => (C.inativas || c.ativo !== false) && (!q || semAcento(c.nome + ' ' + c.identificador + ' ' + c.instituicao).indexOf(q) >= 0));
+    const ativas = D.contas.filter(c => c.ativo !== false).length;
+    $('#c-chip').textContent = plural(D.contas.length, 'conta cadastrada', 'contas cadastradas') + ' · ' + ativas + ' ativas';
+    const alvo = $('#c-lista');
+    if (!lista.length) { alvo.innerHTML = '<div class="app-vazio">Nenhuma conta encontrada.</div>'; return; }
+    alvo.innerHTML = '<div class="muted" style="font-size:12px">' + ic('drag_indicator', 14) + ' Exibindo ' + lista.length + ' de ' + D.contas.length + (ed ? ' · arraste as linhas para definir a ordem na grade' : '') + '</div>' +
+      '<div class="app-tablewrap"><table class="app-table"><thead><tr><th></th><th>Conta / identificador</th><th>Tipo</th><th>Instituição</th><th class="num">Reg. ' + D.ano + '</th><th class="c">Ativa</th><th></th></tr></thead><tbody id="c-corpo">' +
+      lista.map(c => '<tr draggable="' + ed + '" data-id="' + c.id + '" style="' + (c.id === C.edita ? 'background:var(--container);' : '') + (c.ativo === false ? 'opacity:.6;' : '') + 'cursor:pointer">' +
+        '<td style="width:30px;cursor:grab" title="Arraste para reordenar">' + (ed ? ic('drag_indicator', 18) : '') + '</td>' +
+        '<td><b' + (c.ativo === false ? ' style="text-decoration:line-through"' : '') + '>' + esc(c.nome) + '</b>' + (c.nomesAnteriores && c.nomesAnteriores.length ? '<div class="sub">antes: ' + esc(c.nomesAnteriores.join(', ')) + '</div>' : '') +
+        '<div class="sub mono">' + esc([c.agencia, c.identificador].filter(Boolean).join(' · ') || '') + '</div></td>' +
+        '<td>' + esc(TIPO_CURTO[c.tipo] || c.tipo) + '</td><td>' + esc(c.instituicao) + '</td><td class="num">' + (n[c.id] || 0) + '</td>' +
+        '<td class="c"><input type="checkbox" data-ativa="' + c.id + '"' + (c.ativo !== false ? ' checked' : '') + (ed ? '' : ' disabled') + ' title="' + (c.ativo !== false ? 'Desativar' : 'Reativar') + '"></td>' +
+        '<td class="nowrap">' + (ed ? '<button class="btn-mini" data-ec="' + c.id + '" title="Editar">' + ic('edit') + '</button>' : '') + (adm ? '<button class="btn-mini" data-ex="' + c.id + '" title="Excluir" style="color:var(--bad)">' + ic('delete') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+    const corpo = $('#c-corpo');
+    corpo.addEventListener('click', e => {
+      if (e.target.closest('[data-ativa]')) return;
+      const ex = e.target.closest('[data-ex]'); if (ex) { excluirConta(conta(ex.dataset.ex)); return; }
+      const tr = e.target.closest('tr[data-id]'); if (tr) { C.edita = tr.dataset.id; C.tipo = conta(C.edita).tipo; listaContas(); painelConta(); }
+    });
+    corpo.addEventListener('change', e => {
+      const chk = e.target.closest('[data-ativa]'); if (!chk) return;
+      const c = conta(chk.dataset.ativa);
+      api('extratos.salvarConta', { id: c.id, rev: c.rev, nome: c.nome, tipo: c.tipo, instituicao: c.instituicao, agencia: c.agencia, identificador: c.identificador, ativo: chk.checked })
+        .then(nc => recarregarDados().then(() => { toast(nc.nome + (nc.ativo ? ' reativada.' : ' desativada (histórico mantido).'), 'ok'); atualizarContas(); }))
+        .catch(er => { chk.checked = !chk.checked; toast(msgErro(er), 'erro'); });
+    });
+    if (ed) {
+      let arrastando = null;
+      const limpa = () => $$('#c-corpo tr').forEach(t => { t.style.boxShadow = ''; });
+      corpo.addEventListener('dragstart', e => { const tr = e.target.closest('tr[data-id]'); if (!tr) return; arrastando = tr.dataset.id; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', arrastando); } catch (x) {} });
+      corpo.addEventListener('dragover', e => {
+        const tr = e.target.closest('tr[data-id]'); if (!tr || !arrastando) return; e.preventDefault(); limpa();
+        const b = tr.getBoundingClientRect(); tr.style.boxShadow = e.clientY < b.top + b.height / 2 ? 'inset 0 2px 0 var(--secondary)' : 'inset 0 -2px 0 var(--secondary)';
+      });
+      corpo.addEventListener('drop', e => {
+        const tr = e.target.closest('tr[data-id]'); if (!tr || !arrastando) return; e.preventDefault();
+        const b = tr.getBoundingClientRect(); moverPara(arrastando, tr.dataset.id, e.clientY < b.top + b.height / 2); arrastando = null; limpa();
+      });
+      corpo.addEventListener('dragend', () => { arrastando = null; limpa(); });
+    }
+  }
+  function atualizarContas() { if (aba === 'contas') { listaContas(); painelConta(); } }
+  function salvarOrdem(ids, msgOk, desfazerIds) {
+    return api('extratos.ordenarContas', { ids: ids, revContas: D.revContas }).then(r => {
+      const pos = {}; ids.forEach((id, i) => { pos[id] = i + 1; });
+      D.contas.forEach(c => { if (pos[c.id]) c.ordem = pos[c.id]; }); D.revContas = r.revContas;
+      atualizarContas();
+      toast(msgOk, 'ok', desfazerIds ? { rotulo: 'Desfazer', fn: () => salvarOrdem(desfazerIds, 'Ordem restaurada.') } : undefined);
+    }).catch(e => { toast(msgErro(e), 'erro'); recarregarDados().then(atualizarContas); });
+  }
+  function moverPara(id, alvo, antes) {
+    if (id === alvo) return;
+    const ord = ordenadas().map(c => c.id), ids = ord.filter(x => x !== id);
+    let i = ids.indexOf(alvo); if (!antes) i++;
+    ids.splice(i, 0, id);
+    salvarOrdem(ids, 'Ordem das contas salva.');
+  }
+  function reordenarPorTipo() {
+    const antes = ordenadas().map(c => c.id);
+    const idx = t => { const i = TIPOS.indexOf(t); return i < 0 ? 99 : i; };
+    const novo = ordenadas().sort((a, b) => idx(a.tipo) - idx(b.tipo) || a.ordem - b.ordem).map(c => c.id);
+    salvarOrdem(novo, 'Contas reordenadas por tipo.', antes);
+  }
+  function excluirConta(c) {
+    if (!c) return;
+    const nreg = Object.keys(REG).filter(k => k.split('|')[0] === c.id).length;
+    confirmar('A conta “' + esc(c.nome) + '” e todo o histórico dela (todos os exercícios; ' + plural(nreg, 'registro', 'registros') + ' em ' + D.ano + ') serão apagados. Para manter o histórico, apenas desative a conta.',
+      { titulo: 'Excluir conta', icone: 'delete', perigo: true, ok: 'Excluir conta' }).then(ok => {
+      if (!ok) return;
+      api('extratos.excluirConta', { id: c.id, rev: c.rev }).then(r => {
+        if (C.edita === c.id) C.edita = null;
+        Array.from(sel).forEach(k => { if (k.split('|')[0] === c.id) sel.delete(k); });
+        return recarregarDados().then(() => { toast('Conta excluída (' + plural(r.registrosApagados, 'registro apagado', 'registros apagados') + ').', 'ok'); desenhar(); });
+      }).catch(e => toast(msgErro(e), 'erro'));
+    });
+  }
+  function painelConta() {
+    const edI = pode('extratos.conta_incluir'), edA = pode('extratos.conta_alterar'), alvo = $('#c-painel'); let ed = edA; if (!alvo) return;
+    if (!C.edita) {
+      alvo.innerHTML = '<div class="app-vazio">' + ic('edit') + '<br><b>Nenhuma conta selecionada</b><br>Clique em uma conta da lista para editar' + (edI ? ', ou cadastre uma nova.' : '.') + '</div>';
+      return;
+    }
+    const novo = C.edita === 'nova', c = novo ? { nome: '', tipo: C.tipo, instituicao: '', agencia: '', identificador: '', ativo: true, rev: 0 } : conta(C.edita); ed = novo ? edI : edA;
+    if (!c) { C.edita = null; painelConta(); return; }
+    const nreg = novo ? 0 : Object.keys(REG).filter(k => k.split('|')[0] === c.id).length;
+    const insts = Array.from(new Set(D.contas.map(x => x.instituicao).concat((D.instituicoes || []).map(i => i.nome)))).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const dis = ed ? '' : ' disabled';
+    alvo.innerHTML = '<div class="cab"><div><div class="t">' + (novo ? 'Nova conta' : 'Editar conta') + (novo ? '' : ' <span class="app-chip neutro mono">' + esc(c.id.toUpperCase()) + '</span>') + '</div><div class="s">Configurações de fluxo e custódia</div></div>' +
+      '<button class="btn-mini" id="cp-fechar" title="Fechar">' + ic('close') + '</button></div>' +
+      '<div class="erp-form"><div class="erp-campo s6"><label>Nome da conta / rótulo de exibição <span class="req">*</span></label><input id="cp-nome" value="' + esc(c.nome) + '" placeholder="Ex.: Bradesco C/C 22222-7"' + dis + '></div>' +
+      '<div class="erp-campo s3"><label>Agência</label><input id="cp-ag" value="' + esc(c.agencia) + '"' + dis + '></div>' +
+      '<div class="erp-campo s3"><label>Identificador</label><input id="cp-id" value="' + esc(c.identificador) + '"' + dis + '></div>' +
+      '<div class="erp-campo s6"><label>Tipo de registro</label><div class="app-seg" id="cp-tipo">' + TIPOS.map(t => '<button type="button" data-t="' + t + '" aria-pressed="' + (t === C.tipo) + '"' + dis + '>' + TIPO_CURTO[t] + '</button>').join('') + '</div></div>' +
+      '<div class="erp-campo s6"><label>Instituição financeira</label><input id="cp-inst" list="cp-insts" value="' + esc(c.instituicao) + '" placeholder="(detectada pelo nome se ficar em branco)"' + dis + '><datalist id="cp-insts">' + insts.map(i => '<option value="' + esc(i) + '">').join('') + '</datalist></div>' +
+      '<div class="erp-campo s6"><label class="row gap-2" style="font-size:13px;color:var(--on-surface)"><input type="checkbox" id="cp-ativo" style="width:auto;height:auto"' + (c.ativo !== false ? ' checked' : '') + dis + '> Ativa na conciliação</label>' +
+      '<span class="muted" id="cp-desc" style="font-size:12px"></span></div></div>' +
+      '<div class="muted" style="font-size:12px">' + ic(novo ? 'info' : 'verified_user', 14) + ' ' + (novo ? 'A nova conta entra no fim da lista.' : plural(nreg, 'registro mensal em ' + D.ano, 'registros mensais em ' + D.ano) + (c.atualizadoEm ? ' · alterada por ' + esc(quem(c.atualizadoPor)) + ' em ' + esc(dataHoraBr(c.atualizadoEm)) : '')) + '</div>' +
+      (ed ? '<div class="row end gap-2"><button class="app-btn" id="cp-cancelar">Cancelar</button><button class="app-btn primario" id="cp-salvar">' + ic('check') + 'Salvar alterações</button></div>' : '');
+    const desc = () => { $('#cp-desc').textContent = $('#cp-ativo').checked ? 'Aparece na grade e nos indicadores de ' + D.ano + '.' : 'Fica oculta na grade (use “Mostrar inativas”), mas o histórico é mantido.'; };
+    desc(); $('#cp-ativo').onchange = desc;
+    $$('#cp-tipo button').forEach(b => b.onclick = () => { C.tipo = b.dataset.t; $$('#cp-tipo button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+    const fechar = () => { C.edita = null; listaContas(); painelConta(); };
+    $('#cp-fechar').onclick = fechar; if ($('#cp-cancelar')) $('#cp-cancelar').onclick = fechar;
+    if (ed) $('#cp-salvar').onclick = () => {
+      const b = $('#cp-salvar'); botaoOcupado(b, true);
+      api('extratos.salvarConta', { id: novo ? null : c.id, rev: c.rev, nome: $('#cp-nome').value, tipo: C.tipo, instituicao: $('#cp-inst').value,
+        agencia: $('#cp-ag').value, identificador: $('#cp-id').value, ativo: $('#cp-ativo').checked })
+        .then(nc => recarregarDados().then(() => { C.edita = nc.id; C.tipo = nc.tipo; toast('Conta salva: ' + nc.nome + '.', 'ok'); atualizarContas(); }))
+        .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+
+  /* ------------------------------ configurações ------------------------------ */
+  
+  /* ------------------------------ solicitações: envio direto, contatos e modelos ------------------------------ */
+  const SOL_CSS = '<style>' + [
+    '.sx-wrap{display:grid;grid-template-columns:290px 1fr;gap:16px;align-items:start}',
+    '.sx-lado,.sx-main{background:var(--container);border:1px solid var(--outline-variant);border-radius:14px;padding:14px}',
+    '.sx-bancos{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:calc(100vh - 300px);overflow:auto}',
+    '.sx-banco{display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;gap:2px 8px;padding:10px 12px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--on-surface);cursor:pointer;font:inherit}',
+    '.sx-banco:hover{background:var(--high)}',
+    '.sx-banco.on{background:var(--primary-container);border-color:var(--primary)}',
+    '.sx-banco .n{font-weight:600}',
+    '.sx-banco .sub{grid-column:1;font-size:12px;color:var(--on-variant)}',
+    '.sx-banco .sub b{color:var(--bad)}',
+    '.sx-sec{margin-top:18px}','.sx-form{display:grid;grid-template-columns:repeat(12,1fr);gap:12px}','.sx-form .sx-12{grid-column:span 12}','.sx-form .sx-6{grid-column:span 6}','.sx-form .sx-3{grid-column:span 3}','.sx-form .erp-campo{display:flex;flex-direction:column;gap:4px;min-width:0}','.sx-form input,.sx-form select,.sx-form textarea{width:100%;box-sizing:border-box}',
+    '.sx-sec>h3,.sx-sec .row>h3{margin:0 0 8px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--on-variant)}',
+    '.sx-lista{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}',
+    '.sx-lista label{display:flex;gap:8px;align-items:flex-start;padding:9px 11px;border:1px solid var(--outline-variant);border-radius:10px;cursor:pointer}',
+    '.sx-lista label.on{border-color:var(--primary);background:var(--primary-container)}',
+    '.sx-meses{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}',
+    '.sx-mes{padding:9px 0;border-radius:8px;border:1px solid var(--outline-variant);background:transparent;color:var(--on-surface);cursor:pointer;font:inherit;font-weight:600}',
+    '.sx-mes:hover{background:var(--high)}',
+    '.sx-mes[aria-pressed=true]{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}',
+    '.sx-mes.pend{box-shadow:inset 0 -3px 0 var(--bad)}',
+    '.sx-barra{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding:12px 14px;border-radius:12px;background:var(--low);border:1px solid var(--outline-variant)}',
+    '.sx-edit{display:grid;grid-template-columns:220px 1fr;gap:16px}',
+    '.sx-itens{display:flex;flex-direction:column;gap:6px}',
+    '.sx-item{text-align:left;padding:9px 11px;border-radius:10px;border:1px solid var(--outline-variant);background:transparent;color:var(--on-surface);cursor:pointer;font:inherit}',
+    '.sx-item.on{border-color:var(--primary);background:var(--primary-container)}',
+    '.sx-item small{display:block;color:var(--on-variant)}',
+    '.sx-vars{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}',
+    '.sx-var{cursor:pointer;font-family:monospace;font-size:12px}',
+    '.sx-prev{margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--low);border:1px dashed var(--outline-variant)}',
+    '.sx-prev pre{white-space:pre-wrap;font:inherit;margin:6px 0 0;line-height:1.55}',
+    '@media(max-width:900px){.sx-form>*{grid-column:span 12!important}.sx-wrap,.sx-edit{grid-template-columns:1fr}.sx-meses{grid-template-columns:repeat(4,1fr)}}'
+  ].join('') + '</style>';
+  const chaveBanco = s => semAcento(String(s || '')).toLowerCase().trim();
+  const doBancoSol = lista => (lista || []).filter(x => chaveBanco(x.instituicao) === chaveBanco(SOL.inst));
+  const bancosSol = () => Array.from(new Set(D.contas.filter(c => c.ativo !== false).map(c => c.instituicao).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const exemploSol = () => ({ banco: SOL.inst, periodo: 'Julho a Outubro/' + D.ano, periodo_extenso: 'julho a outubro de ' + D.ano, periodo_titulo: 'Julho a outubro de ' + D.ano, ano: String(D.ano), data_inicial: '01/07/' + D.ano, data_final: '31/10/' + D.ano, lista_contas: '- Conta exemplo (0000-0) - Jul/' + D.ano, referencia: '0000-0', saudacao: 'bom dia', vencimento_fatura: '05/11/' + D.ano, assinatura: 'Controladoria' });
+  const renderSol = txt => { const v = exemploSol(); return String(txt || '').replace(/\{\{(\w+)\}\}/g, (m, k) => v[k] !== undefined ? v[k] : m); };
+
+  function abaSolicitacoes() {
+    const corpo = $('#ext-corpo');
+    if (!SOL.dados) {
+      corpo.innerHTML = '<div class="app-vazio">' + ic('hourglass_top') + '<br>Carregando contatos e modelos...</div>';
+      api('extratos.contatosListar').then(d => { SOL.dados = d; if (aba === 'sol') abaSolicitacoes(); })
+        .catch(e => { if (aba === 'sol') corpo.innerHTML = '<div class="app-callout bad"><div>' + esc(msgErro(e)) + '</div></div>'; });
+      return;
+    }
+    const bancos = bancosSol();
+    if (!SOL.inst || bancos.indexOf(SOL.inst) < 0) { SOL.inst = bancos[0] || ''; SOL.contas.clear(); SOL.meses.clear(); SOL.cEdit = null; SOL.mSel = null; }
+    corpo.innerHTML = SOL_CSS + '<div class="sx-wrap"><aside class="sx-lado"><div class="caixa-busca">' + ic('search') + '<input id="sx-busca" type="search" placeholder="Filtrar banco" value="' + esc(SOL.busca) + '"></div><div id="sx-bancos" class="sx-bancos"></div></aside><section class="sx-main" id="sx-main"></section></div>';
+    $('#sx-busca').oninput = e => { SOL.busca = e.target.value; listaBancosSol(); };
+    listaBancosSol(); painelSol();
+  }
+
+  function listaBancosSol() {
+    const q = semAcento(SOL.busca.trim()), pend = pendencias();
+    const html = bancosSol().filter(b => !q || semAcento(b).indexOf(q) >= 0).map(b => {
+      const nc = SOL.dados.contatos.filter(c => chaveBanco(c.instituicao) === chaveBanco(b) && c.ativo !== false).length;
+      const np = pend.filter(p => p.c.instituicao === b).length;
+      return '<button type="button" class="sx-banco' + (b === SOL.inst ? ' on' : '') + '" data-b="' + esc(b) + '"><span class="n">' + esc(b) + '</span>' + (np ? '<span class="app-chip bad" title="Pendências em aberto">' + np + '</span>' : '<span></span>') + '<span class="sub">' + (nc ? plural(nc, 'contato', 'contatos') : '<b>sem e-mail ativo</b>') + '</span></button>';
+    }).join('');
+    $('#sx-bancos').innerHTML = html || '<div class="app-vazio">Nenhum banco encontrado.</div>';
+    $$('#sx-bancos [data-b]').forEach(b => b.onclick = () => { SOL.inst = b.dataset.b; SOL.contas.clear(); SOL.meses.clear(); SOL.cEdit = null; SOL.mSel = null; SOL.modeloId = ''; listaBancosSol(); painelSol(); });
+  }
+
+  function painelSol() {
+    const main = $('#sx-main');
+    if (!main) return;
+    const nc = doBancoSol(SOL.dados.contatos).length, nm = doBancoSol(SOL.dados.modelos).length;
+    const tab = (id, icone, t, n) => '<button type="button" class="app-tab" data-sub="' + id + '" aria-selected="' + (SOL.sub === id) + '">' + ic(icone) + '<span>' + t + '</span>' + (n != null ? '<span class="app-chip neutro" style="margin-left:6px">' + n + '</span>' : '') + '</button>';
+    main.innerHTML = '<div><h2 style="margin:0">' + esc(SOL.inst) + '</h2><p class="muted" style="margin:2px 0 0">Envie a solicitação direto daqui e mantenha contatos e modelos do banco.</p></div>' +
+      '<div class="app-tabs" style="margin:14px 0 0"><div class="abas" role="tablist">' + tab('enviar', 'mail', 'Enviar solicitação') + tab('contatos', 'group', 'Contatos', nc) + tab('modelos', 'edit_note', 'Modelos', nm) + '</div></div><div id="sx-sub"></div>';
+    $$('#sx-main [data-sub]').forEach(b => b.onclick = () => { SOL.sub = b.dataset.sub; painelSol(); });
+    const sub = $('#sx-sub');
+    if (SOL.sub === 'contatos') solContatos(sub); else if (SOL.sub === 'modelos') solModelos(sub); else solEnviar(sub);
+  }
+
+  /* ---- enviar ---- */
+  function solEnviar(sub) {
+    const cs = doBancoSol(SOL.dados.contatos).filter(c => c.ativo !== false);
+    const para = cs.filter(c => c.papel !== 'cc'), cc = cs.filter(c => c.papel === 'cc');
+    const mods = doBancoSol(SOL.dados.modelos).filter(m => m.ativo !== false);
+    const contas = D.contas.filter(c => c.ativo !== false && c.instituicao === SOL.inst);
+    const pend = pendencias().filter(p => p.c.instituicao === SOL.inst);
+    const pendMes = new Set(pend.map(p => p.m));
+    const chip = c => '<span class="app-chip neutro" title="' + esc(c.nome || c.funcao || '') + '">' + esc(c.email) + '</span>';
+    const autorizado = pode('extratos.solicitar');
+    sub.innerHTML =
+      '<div class="sx-sec"><h3>Destinatários</h3>' + (para.length
+        ? '<div class="row gap-2 wrap"><span class="muted">Para</span>' + para.map(chip).join('') + (cc.length ? '<span class="muted" style="margin-left:8px">Cc</span>' + cc.map(chip).join('') : '') + '</div><p class="muted" style="font-size:12px;margin:6px 0 0">Você ainda pode ajustar os destinatários na revisão, antes de abrir o Gmail. Para mudar o cadastro, use a aba Contatos.</p>'
+        : '<div class="app-callout bad"><div><b>Nenhum e-mail ativo para este banco.</b> Cadastre na aba Contatos ou informe o destinatário na revisão.</div></div>') + '</div>' +
+      '<div class="sx-sec"><div class="row between wrap gap-2"><h3>Contas</h3><button type="button" class="app-btn" id="sx-todas">Selecionar todas</button></div><div class="sx-lista">' +
+        contas.map(c => '<label class="' + (SOL.contas.has(c.id) ? 'on' : '') + '"><input type="checkbox" data-conta="' + esc(c.id) + '"' + (SOL.contas.has(c.id) ? ' checked' : '') + ' style="width:auto;height:auto;margin-top:3px"><span><b>' + esc(c.nome) + '</b><br><span class="muted" style="font-size:12px">' + esc(TIPO_CURTO[c.tipo] || c.tipo) + (c.identificador ? ' · ' + esc(c.identificador) : '') + '</span></span></label>').join('') + '</div></div>' +
+      '<div class="sx-sec"><div class="row between wrap gap-2"><h3>Período · ' + D.ano + '</h3><div class="row gap-2 wrap">' +
+        '<button type="button" class="app-btn" id="sx-pend"' + (pend.length ? '' : ' disabled') + '>' + ic('priority_high', 14) + 'Usar pendências (' + pend.length + ')</button>' +
+        '<button type="button" class="app-btn" id="sx-ant">Mês anterior</button><button type="button" class="app-btn" id="sx-limpar">Limpar</button></div></div>' +
+        '<div class="sx-meses">' + MESES.map((n, i) => '<button type="button" class="sx-mes' + (pendMes.has(i + 1) ? ' pend' : '') + '" data-mes="' + (i + 1) + '" aria-pressed="' + SOL.meses.has(i + 1) + '" title="' + esc(MESES_LONGOS[i]) + (pendMes.has(i + 1) ? ' · há pendência' : '') + '">' + esc(n) + '</button>').join('') + '</div></div>' +
+      '<div class="sx-sec"><h3>Mensagem</h3><div class="sx-form"><div class="erp-campo sx-6"><label>Modelo</label><select id="sx-modelo" class="app-sel cheio"><option value="">Automático (modelo padrão do banco)</option>' +
+        mods.map(m => '<option value="' + esc(m.id) + '"' + (SOL.modeloId === m.id ? ' selected' : '') + '>' + esc(m.nome) + (m.padrao ? ' (padrão)' : '') + '</option>').join('') + '</select></div></div></div>' +
+      '<div class="sx-barra"><div><div id="sx-resumo" style="font-weight:600"></div><label class="ck" style="margin-top:6px"><input type="checkbox" id="sx-marcar"' + (SOL.marcar ? ' checked' : '') + '> Marcar como Solicitado na Grade ao abrir o Gmail</label></div>' +
+        '<button type="button" class="app-btn primario" id="sx-enviar">' + ic('mail') + 'Revisar e abrir no Gmail</button></div>';
+    const resumo = () => {
+      const nc = SOL.contas.size, nm = SOL.meses.size;
+      $('#sx-resumo').textContent = nc && nm ? plural(nc, 'conta', 'contas') + ' × ' + plural(nm, 'mês', 'meses') + ' = ' + plural(nc * nm, 'item', 'itens') : 'Selecione ao menos uma conta e um mês.';
+      $('#sx-enviar').disabled = !autorizado || !nc || !nm;
+      if (!autorizado) $('#sx-enviar').title = 'Seu perfil não pode solicitar extratos.';
+    };
+    $$('#sx-sub [data-conta]').forEach(i => i.onchange = () => { if (i.checked) SOL.contas.add(i.dataset.conta); else SOL.contas.delete(i.dataset.conta); i.closest('label').classList.toggle('on', i.checked); resumo(); });
+    $$('#sx-sub [data-mes]').forEach(b => b.onclick = () => { const m = Number(b.dataset.mes); if (SOL.meses.has(m)) SOL.meses.delete(m); else SOL.meses.add(m); b.setAttribute('aria-pressed', SOL.meses.has(m)); resumo(); });
+    $('#sx-todas').onclick = () => { if (SOL.contas.size === contas.length) SOL.contas.clear(); else contas.forEach(c => SOL.contas.add(c.id)); solEnviar(sub); };
+    $('#sx-pend').onclick = () => { SOL.contas = new Set(pend.map(p => p.c.id)); SOL.meses = new Set(pend.map(p => p.m)); solEnviar(sub); };
+    $('#sx-ant').onclick = () => { const m = Math.max(1, Math.min(12, mesAtual() - 1)); SOL.meses = new Set([m]); solEnviar(sub); };
+    $('#sx-limpar').onclick = () => { SOL.contas.clear(); SOL.meses.clear(); solEnviar(sub); };
+    $('#sx-modelo').onchange = e => { SOL.modeloId = e.target.value; };
+    $('#sx-marcar').onchange = e => { SOL.marcar = e.target.checked; };
+    $('#sx-enviar').onclick = () => {
+      const itens = [];
+      contas.filter(c => SOL.contas.has(c.id)).forEach(c => Array.from(SOL.meses).sort((a, b) => a - b).forEach(m => itens.push({ contaId: c.id, mes: m })));
+      solicitarEmail(SOL.inst, itens, { modeloId: SOL.modeloId, naoMarcar: !SOL.marcar, origem: 'envio_direto' });
+    };
+    resumo();
+  }
+
+  /* ---- contatos ---- */
+  function solContatos(sub) {
+    const adm = !!SOL.dados.admin;
+    const cs = doBancoSol(SOL.dados.contatos).slice().sort((a, b) => (a.papel === 'cc') - (b.papel === 'cc') || String(a.email).localeCompare(String(b.email)));
+    const ed = SOL.cEdit && SOL.cEdit !== 'novo' ? cs.find(c => c.id === SOL.cEdit) : null;
+    const dis = adm ? '' : ' disabled';
+    const f = (id, rot, val, cls, ph) => '<div class="erp-campo ' + cls + '"><label>' + rot + '</label><input id="' + id + '" value="' + esc(val || '') + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '></div>';
+    sub.innerHTML = '<div class="sx-sec">' + (cs.length
+        ? '<div class="app-tablewrap"><table class="app-table"><thead><tr><th>Contato</th><th>E-mail</th><th>Função</th><th>Envio</th><th>Ativo</th>' + (adm ? '<th></th>' : '') + '</tr></thead><tbody>' +
+          cs.map(c => '<tr' + (c.ativo === false ? ' style="opacity:.55"' : '') + '><td>' + esc(c.nome || '—') + (c.obs ? '<div class="muted" style="font-size:12px">' + esc(c.obs) + '</div>' : '') + '</td><td class="mono">' + esc(c.email) + '</td><td>' + esc(c.funcao || '—') + '</td><td><span class="app-chip ' + (c.papel === 'cc' ? 'info' : 'ok') + '">' + (c.papel === 'cc' ? 'Cc' : 'Para') + '</span></td><td><input type="checkbox" data-ativo="' + esc(c.id) + '"' + (c.ativo === false ? '' : ' checked') + dis + ' style="width:auto;height:auto"></td>' +
+            (adm ? '<td><div class="row gap-2"><button type="button" class="btn-mini" data-edit="' + esc(c.id) + '" title="Editar">' + ic('edit', 16) + '</button><button type="button" class="btn-mini" data-del="' + esc(c.id) + '" title="Excluir">' + ic('delete', 16) + '</button></div></td>' : '') + '</tr>').join('') + '</tbody></table></div>'
+        : '<div class="app-vazio">Nenhum contato cadastrado para este banco.</div>') + '</div>' +
+      (adm ? '<div class="sx-sec app-panel"><h3>' + (ed ? 'Editar contato' : 'Adicionar contatos') + '</h3><div class="sx-form">' +
+          f('sx-c-email', 'E-mail' + (ed ? '' : '(s)') + ' <span class="req">*</span>', ed && ed.email, 'sx-6', 'nome@banco.com.br; outro@banco.com.br') + f('sx-c-nome', 'Nome', ed && ed.nome, 'sx-3') + f('sx-c-funcao', 'Função', ed && ed.funcao, 'sx-3') +
+          '<div class="erp-campo sx-3"><label>Envio</label><select id="sx-c-papel" class="app-sel cheio"><option value="para"' + (ed && ed.papel === 'cc' ? '' : ' selected') + '>Para</option><option value="cc"' + (ed && ed.papel === 'cc' ? ' selected' : '') + '>Cópia (Cc)</option></select></div>' + f('sx-c-obs', 'Observação', ed && ed.obs, 'sx-6', 'Ex.: recebido de fulano em 10/11') +
+        '</div><span class="dica">' + (ed ? 'Altere os dados e salve.' : 'Cole vários e-mails separados por ponto e vírgula para cadastrar de uma vez.') + '</span><div class="row end gap-2" style="margin-top:10px">' + (ed ? '<button type="button" class="app-btn" id="sx-c-cancelar">Cancelar</button>' : '') + '<button type="button" class="app-btn primario" id="sx-c-salvar">' + ic('check') + (ed ? 'Salvar contato' : 'Adicionar') + '</button></div></div>'
+        : '<div class="app-callout info" style="margin-top:14px"><div>Somente administradores editam contatos e modelos.</div></div>');
+    if (!adm) return;
+    const gravar = (dados, ok) => api('extratos.contatoSalvar', dados).then(r => { SOL.dados.contatos = r.contatos; if (ok) toast(ok, 'ok'); listaBancosSol(); painelSol(); });
+    $$('#sx-sub [data-ativo]').forEach(i => i.onchange = () => {
+      const c = SOL.dados.contatos.find(x => x.id === i.dataset.ativo);
+      gravar({ id: c.id, instituicao: c.instituicao, nome: c.nome, email: c.email, funcao: c.funcao, papel: c.papel, obs: c.obs, ativo: i.checked }).catch(e => { i.checked = !i.checked; toast(msgErro(e), 'erro'); });
+    });
+    $$('#sx-sub [data-edit]').forEach(b => b.onclick = () => { SOL.cEdit = b.dataset.edit; solContatos(sub); $('#sx-c-email').focus(); });
+    $$('#sx-sub [data-del]').forEach(b => b.onclick = () => {
+      const c = SOL.dados.contatos.find(x => x.id === b.dataset.del);
+      confirmar('Excluir o contato "' + esc(c.email) + '" de ' + esc(SOL.inst) + '? Para apenas deixar de usar, desmarque "Ativo".', { titulo: 'Excluir contato', icone: 'delete', perigo: true, ok: 'Excluir' }).then(ok => {
+        if (!ok) return;
+        api('extratos.contatoExcluir', { id: c.id }).then(r => { SOL.dados.contatos = r.contatos; toast('Contato excluído.', 'ok'); listaBancosSol(); painelSol(); }).catch(e => toast(msgErro(e), 'erro'));
+      });
+    });
+    if ($('#sx-c-cancelar')) $('#sx-c-cancelar').onclick = () => { SOL.cEdit = null; solContatos(sub); };
+    $('#sx-c-salvar').onclick = function () {
+      const b = this; botaoOcupado(b, true, '');
+      SOL.cEdit = null;
+      gravar({ id: ed ? ed.id : null, instituicao: SOL.inst, nome: $('#sx-c-nome').value, email: $('#sx-c-email').value, funcao: $('#sx-c-funcao').value, papel: $('#sx-c-papel').value, obs: $('#sx-c-obs').value, ativo: ed ? ed.ativo !== false : true }, 'Contato salvo.')
+        .catch(e => { SOL.cEdit = ed ? ed.id : null; botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+
+  /* ---- modelos ---- */
+  function solModelos(sub) {
+    const adm = !!SOL.dados.admin, ms = doBancoSol(SOL.dados.modelos);
+    if (!SOL.mSel || (SOL.mSel !== '__geral' && SOL.mSel !== 'novo' && !ms.some(m => m.id === SOL.mSel))) SOL.mSel = ms.length ? (ms.find(m => m.padrao) || ms[0]).id : '__geral';
+    const geral = SOL.mSel === '__geral', novo = SOL.mSel === 'novo', pad = SOL.dados.padrao || {};
+    const cur = geral ? { nome: 'Modelo geral do sistema', assunto: pad.assunto, corpo: pad.corpo, assinatura: pad.assinatura } : novo ? { nome: '', assunto: '', corpo: '', ativo: true, padrao: !ms.length } : ms.find(m => m.id === SOL.mSel);
+    const dis = adm ? '' : ' disabled';
+    const item = (id, t, sm) => '<button type="button" class="sx-item' + (SOL.mSel === id ? ' on' : '') + '" data-m="' + esc(id) + '"><b>' + esc(t) + '</b><small>' + esc(sm) + '</small></button>';
+    sub.innerHTML = '<div class="sx-sec sx-edit"><div class="sx-itens">' +
+        ms.map(m => item(m.id, m.nome, (m.padrao ? 'Padrão do banco' : 'Alternativo') + (m.ativo === false ? ' · inativo' : ''))).join('') +
+        (adm ? '<button type="button" class="app-btn" data-m="novo">' + ic('add', 16) + 'Novo modelo</button>' : '') +
+        item('__geral', 'Modelo geral', 'Usado quando o banco não tem modelo próprio') + '</div><div>' +
+      (ms.length || !geral ? '' : '<div class="app-callout info" style="margin-bottom:10px"><div>Este banco ainda não tem modelo próprio. Ele usa o modelo geral.</div></div>') +
+      '<div class="sx-form">' + (geral ? '' : '<div class="erp-campo sx-6"><label>Nome do modelo</label><input id="sx-m-nome" value="' + esc(cur.nome) + '"' + dis + ' placeholder="Ex.: Solicitação mensal"></div>') +
+        '<div class="erp-campo sx-12"><label>Assunto <span class="req">*</span></label><input id="sx-m-assunto" value="' + esc(cur.assunto) + '"' + dis + '></div>' +
+        '<div class="erp-campo sx-12"><label>Mensagem <span class="req">*</span></label><textarea id="sx-m-corpo" style="height:260px;line-height:1.55;resize:vertical"' + dis + '>' + esc(cur.corpo) + '</textarea></div>' +
+        (geral ? '<div class="erp-campo sx-12"><label>Assinatura (use {{assinatura}} na mensagem)</label><input id="sx-m-assinatura" value="' + esc(cur.assinatura) + '"' + dis + '></div>' : '') + '</div>' +
+      '<div class="sx-vars">' + (SOL.dados.variaveis || []).map(v => '<button type="button" class="app-chip neutro sx-var" data-v="' + esc(v[0]) + '" title="' + esc(v[1]) + '"' + dis + '>{{' + esc(v[0]) + '}}</button>').join('') + '</div>' +
+      (geral ? '' : '<div class="row gap-4 wrap"><label class="ck"><input type="checkbox" id="sx-m-padrao"' + (cur.padrao ? ' checked' : '') + dis + '> Modelo padrão deste banco</label><label class="ck"><input type="checkbox" id="sx-m-ativo"' + (cur.ativo === false ? '' : ' checked') + dis + '> Ativo</label></div>') +
+      '<div class="sx-prev"><span class="muted" style="font-size:12px">PRÉ-VISUALIZAÇÃO (com dados de exemplo)</span><div style="margin-top:6px"><b id="sx-p-ass"></b></div><pre id="sx-p-corpo"></pre></div>' +
+      (adm ? '<div class="row end gap-2" style="margin-top:12px">' + (geral || novo ? '' : '<button type="button" class="app-btn" id="sx-m-excluir">' + ic('delete') + 'Excluir</button>') + '<button type="button" class="app-btn primario" id="sx-m-salvar">' + ic('check') + 'Salvar modelo</button></div>' : '<div class="app-callout info" style="margin-top:12px"><div>Somente administradores editam contatos e modelos.</div></div>') + '</div></div>';
+    const prev = () => { $('#sx-p-ass').textContent = renderSol($('#sx-m-assunto').value); $('#sx-p-corpo').textContent = renderSol($('#sx-m-corpo').value).replace('{{assinatura}}', ''); };
+    let foco = 'sx-m-corpo';
+    ['sx-m-assunto', 'sx-m-corpo'].forEach(id => { $('#' + id).addEventListener('focus', () => { foco = id; }); $('#' + id).addEventListener('input', prev); });
+    prev();
+    $$('#sx-sub [data-m]').forEach(b => b.onclick = () => { SOL.mSel = b.dataset.m; solModelos(sub); });
+    if (!adm) return;
+    $$('#sx-sub .sx-var').forEach(b => b.onclick = () => {
+      const el = $('#' + foco), t = '{{' + b.dataset.v + '}}', i = el.selectionStart == null ? el.value.length : el.selectionStart, j = el.selectionEnd == null ? i : el.selectionEnd;
+      el.value = el.value.slice(0, i) + t + el.value.slice(j); el.focus(); el.setSelectionRange(i + t.length, i + t.length); prev();
+    });
+    $('#sx-m-salvar').onclick = function () {
+      const b = this; botaoOcupado(b, true, '');
+      const ass = $('#sx-m-assunto').value, cor = $('#sx-m-corpo').value;
+      const pr = geral
+        ? api('extratos.salvarEmailModelo', { assunto: ass, corpo: cor, assinatura: $('#sx-m-assinatura').value, cc: (pad.cc || []).join('; '), horasBloqueio: pad.horasBloqueio }).then(r => { SOL.dados.padrao = r; })
+        : api('extratos.modeloBancoSalvar', { id: novo ? null : cur.id, instituicao: SOL.inst, nome: $('#sx-m-nome').value, assunto: ass, corpo: cor, padrao: $('#sx-m-padrao').checked, ativo: $('#sx-m-ativo').checked }).then(r => { SOL.dados.modelos = r.modelos; SOL.mSel = r.id; });
+      pr.then(() => { toast('Modelo salvo.', 'ok'); painelSol(); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+    if ($('#sx-m-excluir')) $('#sx-m-excluir').onclick = () => confirmar('Excluir o modelo "' + esc(cur.nome) + '"? Esta ação não pode ser desfeita.', { titulo: 'Excluir modelo', icone: 'delete', perigo: true, ok: 'Excluir' }).then(ok => {
+      if (!ok) return;
+      api('extratos.modeloBancoExcluir', { id: cur.id }).then(r => { SOL.dados.modelos = r.modelos; SOL.mSel = null; toast('Modelo excluído.', 'ok'); painelSol(); }).catch(e => toast(msgErro(e), 'erro'));
+    });
+  }
+
+  function abaConfig() {
+    const adm = pode('extratos.administrar'), p = D.parametros, dis = adm ? '' : ' disabled';
+    $('#ext-corpo').innerHTML = '<div class="row between wrap gap-3"><div><span class="app-chip info">PAINEL DE CONTROLE</span><h2 style="margin:6px 0 2px">Configurações do Controle de Extratos</h2>' +
+      '<p class="muted">Regras automáticas de pendência, cópias de segurança e exportações. Exercício ' + D.ano + '.</p></div>' +
+      '<div class="app-chip ok">' + ic('check_circle') + 'Regra de atraso ativa: ' + p.diasAtraso + ' dias · ' + (p.modoAtraso === 'status' ? 'muda para Pendente' : 'apenas destaca') + '</div></div>' +
+      '<div class="g gap-4"><div class="c6 app-panel"><div class="cab"><div><div class="t">Regra de pendência</div><div class="s">Critério de prazo para extratos solicitados e sem retorno' + (adm ? '' : ' · somente o Administrador altera') + '</div></div><span class="app-chip info">Auditoria</span></div>' +
+      '<div class="erp-form"><div class="erp-campo s2"><label>Considerar em atraso após (dias)</label><input type="number" min="1" max="90" id="pa-dias" value="' + p.diasAtraso + '"' + dis + '></div>' +
+      '<div class="erp-campo s4"><label>Ação do sistema</label><select id="pa-modo"' + dis + '><option value="destacar"' + (p.modoAtraso === 'destacar' ? ' selected' : '') + '>Apenas destacar na grade e nas pendências</option><option value="status"' + (p.modoAtraso === 'status' ? ' selected' : '') + '>Mudar o status para Pendente automaticamente</option></select></div>' +
+      '<div class="erp-campo s6"><label>Responsável padrão <small class="muted">preenchido ao marcar novas solicitações</small></label><input id="pa-resp" value="' + esc(p.responsavelPadrao) + '"' + dis + '></div>' +
+      '<div class="erp-campo s6"><label>Instruções de escalada <small class="muted">exibidas na aba Pendências</small></label><textarea id="pa-esc"' + dis + '>' + esc(p.textoEscalada) + '</textarea></div></div>' +
+      (adm ? '<div class="row end"><button class="app-btn primario" id="pa-salvar">' + ic('check') + 'Salvar regra</button></div>' : '') + '</div>' +
+      '<div class="c6 app-panel"><div class="cab"><div><div class="t">Backup e dados</div><div class="s">Cópia de segurança e exportação</div></div><span class="app-chip ok">Google Drive</span></div>' +
+      '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('cloud_done') + '</div><div><div class="tt">Os dados ficam salvos no Google Drive</div><p>Cada alteração é gravada na hora em extratos/extratos_' + D.ano + '.json. Para voltar uma versão anterior, use no Drive: botão direito no arquivo → Gerenciar versões.</p></div></div></div>' +
+      '<div class="row gap-2 wrap"><button class="app-btn" id="cf-bkp">' + ic('download') + 'Exportar backup (.json)</button><button class="app-btn" id="cf-csv">' + ic('csv') + 'Grade (.csv)</button><button class="app-btn" id="cf-pcsv">' + ic('csv') + 'Pendências (.csv)</button></div>' +
+      '<div class="muted" style="font-size:12px">CSV separado por ponto e vírgula, pronto para o Excel · JSON com contas, registros do exercício e parâmetros.</div></div></div>';
+    $('#cf-bkp').onclick = exportarBackup; $('#cf-csv').onclick = exportarCsv; $('#cf-pcsv').onclick = exportarCsvPend;
+    if ($('#pa-salvar')) $('#pa-salvar').onclick = () => {
+      const b = $('#pa-salvar'); botaoOcupado(b, true);
+      api('extratos.parametros', { diasAtraso: $('#pa-dias').value, modoAtraso: $('#pa-modo').value, responsavelPadrao: $('#pa-resp').value, textoEscalada: $('#pa-esc').value })
+        .then(() => { botaoOcupado(b, false); toast('Regra salva. Recarregando…', 'ok'); ERP.irPara('extratos'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+})();
+</script>

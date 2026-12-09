@@ -1,0 +1,203 @@
+<!-- ui_js_pedidos: Solicitação de Máquinas — igrejas que pedem máquina de cartão (lista no padrão do Parque, cadastro pelo código TOTVS, status e exportação). -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, semAcento, hojeIso, dataBr, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, pode, exportarXlsx, paginar } = ERP;
+  const COR = { 'Pendente': 'warn', 'Atendida': 'ok', 'Cancelada': 'neutro' };
+  let D = null;   // dados da tela
+  const F = { busca: '', status: '', uf: '', tipo: '', ord: 'dataSolicitacao', dir: 1, pag: 1, porPag: 50 };
+
+  function tipoTxt(t) { return String(t || '').toLowerCase().replace(/(^|\s)(\S)/g, (x, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do)\b/g, w => w.toLowerCase()); }
+  const ig = r => r.igreja || {};
+  /** Mesma regra do servidor (37_Svc_PedidosMaquinas.gs): CAPS LOCK ou tudo minúsculo vira minúsculo; 1ª letra de cada parágrafo/frase maiúscula. */
+  function frase(t) {
+    t = String(t || '').trim();
+    const letras = t.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, '');
+    if (!letras) return t;
+    const s = letras === letras.toUpperCase() || letras === letras.toLowerCase() ? t.toLowerCase() : t;
+    return s.replace(/(^\s*|\n\s*|[.!?]\s+)([a-zà-öø-ÿ])/g, (m, a, b) => a + b.toUpperCase());
+  }
+  function preparar(r) {
+    const g = ig(r);
+    r._busca = semAcento([r.id, r.protocoloExterno, (r.protocolosAnexados || []).join(' '), r.igrejaId, g.nome, g.tipo, g.municipio, g.uf, g.bairro, r.responsavel, r.telefone, (r.emails || []).join(' '), r.obs].join(' '));
+  }
+
+  ERP.registrar({
+    id: 'pedidos', titulo: 'Solicitação de Máquinas', perm: 'pedidos.ver',
+    render: function (c) {
+      return api('pedidos.listar').then(d => {
+        D = d; D.registros.forEach(preparar);
+        if (d.importadas) toast(d.importadas === 1 ? '1 nova solicitação recebida pelo formulário externo.' : d.importadas + ' novas solicitações recebidas pelo formulário externo.', 'ok');
+        const rs = D.registros, n = s => rs.filter(r => r.status === s).length;
+        ERP.setContador('pedidos', n('Pendente'));
+        const kpi = (cls, rot, i, v, sub, f) => '<div class="c3 app-kpi ' + cls + (f ? ' kpi-link' : '') + '"' + (f ? ' data-kf="' + f + '" role="button" tabindex="0" title="' + (f === '*' ? 'Mostrar todas as solicitações (limpa o filtro de status)' : 'Filtrar a lista por este status') + '"' : '') + '><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+        c.innerHTML = '<style>.kpi-link{cursor:pointer;transition:transform .12s}.kpi-link:hover{transform:translateY(-2px)}.kpi-link.on,.kpi-link:focus-visible{outline:2px solid var(--primary);outline-offset:1px}</style><div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('point_of_sale') + 'MÁQUINAS DE CARTÃO</div>' +
+          '<h1 style="margin-top:8px">Solicitação de Máquinas</h1><p>Igrejas que pediram máquina de cartão. Registre aqui cada pedido que chegar por e-mail: pelo código TOTVS o sistema traz os dados da igreja da base de igrejas (Igrejas.xlsx).</p></div>' +
+          '<div class="row gap-2">' + (pode('pedidos.incluir') ? '<button class="app-btn primario" id="pd-novo">' + ic('add') + 'Nova solicitação</button>' : '') +
+          '<button class="app-btn" id="pd-exp">' + ic('download') + 'Exportar filtradas (.xlsx)</button></div></div>' +
+          (D.baseIgrejas ? '' : '<div class="app-callout warn"><div class="row gap-3 top"><div class="ic">' + ic('warning') + '</div><div><div class="tt">Base de igrejas não encontrada</div>' +
+            '<p>Suba o arquivo <b>igrejas_nova.json</b> (gerado pelo conversor a partir da Igrejas.xlsx) na pasta <b>maquinas</b> do Drive e confirme a base em <b>Configurações › Base de igrejas</b>. Sem ela não é possível buscar a igreja pelo código TOTVS.</p></div></div></div>') +
+          '<div class="g gap-4" id="pd-kpis">' + kpi('hero', 'Solicitações', 'add_shopping_cart', milhar(rs.length), D.baseIgrejas ? 'base de igrejas de ' + esc(dataHoraBr(D.baseIgrejas)) : 'base de igrejas ausente', '*') +
+          kpi(n('Pendente') ? 'an-kpi-bad' : '', 'Pendentes', 'hourglass_top', milhar(n('Pendente')), 'aguardando máquina', 'Pendente') +
+          kpi('', 'Atendidas', 'task_alt', milhar(n('Atendida')), 'máquina enviada ou remanejada', 'Atendida') +
+          kpi('', 'Canceladas', 'block', milhar(n('Cancelada')), 'pedido retirado ou recusado', 'Cancelada') + '</div>' +
+          '<div class="app-panel" style="gap:12px"><div class="erp-filtros" id="pd-filtros"></div><div class="app-tablewrap"><table class="app-table compacta"><thead id="pd-cab"></thead><tbody id="pd-corpo"></tbody></table></div><div id="pd-pag"></div></div></div>';
+        filtros(); tabela();
+    $('#pd-kpis').onclick = e => { const c = e.target.closest('[data-kf]'); if (!c) return; const f = c.dataset.kf; F.status = f === '*' ? '' : (F.status === f ? '' : f); F.pag = 1; filtros(); tabela(); };
+    $('#pd-kpis').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-kf]')) { e.preventDefault(); e.target.click(); } };
+    if ($('#pd-novo')) $('#pd-novo').onclick = () => formulario(null);
+        $('#pd-exp').onclick = () => {
+          const b = $('#pd-exp'); botaoOcupado(b, true, 'Gerando…');
+          exportarXlsx('Solicitacao_de_Maquinas.xlsx', 'Solicitações', [['id', 'Registro', 11], [r => r.protocoloExterno || '', 'Protocolo do formulário', 22], [r => dataBr(r.dataSolicitacao), 'Data da solicitação', 12], ['igrejaId', 'Código TOTVS', 12],
+            [r => ig(r).nome, 'Igreja', 40], [r => tipoTxt(ig(r).tipo), 'Tipo', 12], [r => ig(r).regiao, 'Região', 12], [r => ig(r).uf, 'UF', 5], [r => ig(r).municipio, 'Município', 24],
+            [r => ig(r).bairro, 'Bairro', 20], [r => ig(r).endereco, 'Endereço', 40], [r => ig(r).cep, 'CEP', 11], ['responsavel', 'Responsável', 30], ['telefone', 'Contato', 18],
+            ['emails', 'E-mail(s)', 36], [r => r.quantidade || 1, 'Qtd. Máquinas', 9], ['status', 'Status', 11], [r => dataBr(r.statusData), 'Data do status', 12], ['maquinasNoParque', 'Máquinas no parque', 9],
+            ['obs', 'Observação', 50], [r => dataHoraBr(r.criadoEm), 'Registrado em', 18], [r => quem(r.criadoPor), 'Registrado por', 16]], filtradas())
+            .then(n => { botaoOcupado(b, false); toast(milhar(n) + ' solicitações exportadas.', 'ok'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+        };
+      });
+    }
+  });
+
+  function filtros() {
+    const rs = D.registros, uniq = f => Array.from(new Set(rs.map(f).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b), 'pt-BR'));
+    const opt = (v, t, at) => '<option value="' + esc(v) + '"' + (String(at) === String(v) ? ' selected' : '') + '>' + esc(t) + '</option>';
+    $('#pd-filtros').innerHTML = '<div class="caixa-busca">' + ic('search') + '<input id="pd-busca" type="search" placeholder="Igreja, código, protocolo, município, responsável, e-mail, observação" value="' + esc(F.busca) + '"></div>' +
+      '<select class="app-sel" data-f="status">' + opt('', 'Todos os status', F.status) + D.status.map(s => opt(s, s, F.status)).join('') + '</select>' +
+      '<select class="app-sel" data-f="uf">' + opt('', 'Todas as UFs', F.uf) + uniq(r => ig(r).uf).map(v => opt(v, v, F.uf)).join('') + '</select>' +
+      '<select class="app-sel" data-f="tipo">' + opt('', 'Todos os tipos', F.tipo) + uniq(r => ig(r).tipo).map(v => opt(v, tipoTxt(v), F.tipo)).join('') + '</select>' +
+      '<button type="button" class="app-btn" id="pd-limpar" title="Limpar todos os filtros">' + ic('close') + 'Limpar</button><span class="erp-cont" id="pd-cont"></span><div id="pd-chips" style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"></div>';
+    $('#pd-busca').oninput = e => { F.busca = e.target.value; F.pag = 1; tabela(); };
+    $$('[data-f]', $('#pd-filtros')).forEach(s => s.onchange = () => { F[s.dataset.f] = s.value; F.pag = 1; tabela(); });
+    $('#pd-limpar').onclick = () => { Object.assign(F, { busca: '', status: '', uf: '', tipo: '', pag: 1 }); filtros(); tabela(); };
+  }
+  function filtradas() {
+    const q = semAcento(F.busca.trim());
+    const l = D.registros.filter(r => (!q || r._busca.indexOf(q) >= 0) && (!F.status || r.status === F.status) && (!F.uf || ig(r).uf === F.uf) && (!F.tipo || ig(r).tipo === F.tipo));
+    const val = r => F.ord === 'igreja' ? ig(r).nome : F.ord === 'tipo' ? ig(r).tipo : F.ord === 'local' ? (ig(r).uf || '') + ' ' + (ig(r).municipio || '') : r[F.ord];
+    return l.sort((a, b) => { const x = val(a), y = val(b); if (x == null || x === '') return 1; if (y == null || y === '') return -1;
+      return (String(x).localeCompare(String(y), 'pt-BR', { numeric: true }) || String(a.id).localeCompare(String(b.id))) * F.dir; });
+  }
+  function chipsPd() {
+    const el = $('#pd-chips'); if (!el) return;
+    const it = [];
+    if (F.busca.trim()) it.push(['busca', 'Busca: ' + F.busca.trim()]);
+    if (F.status) it.push(['status', 'Status: ' + F.status]);
+    if (F.uf) it.push(['uf', 'UF: ' + F.uf]);
+    if (F.tipo) it.push(['tipo', 'Tipo: ' + tipoTxt(F.tipo)]);
+    el.innerHTML = it.length ? '<span class="muted" style="font-size:12px">Filtros ativos:</span>' + it.map(x => '<button type="button" class="app-chip info" data-rm="' + x[0] + '" title="Remover este filtro" style="cursor:pointer;border:0">' + esc(x[1]) + ' ' + ic('close', 12) + '</button>').join('') : '';
+    $$('#pd-chips [data-rm]').forEach(b => b.onclick = () => { F[b.dataset.rm] = ''; F.pag = 1; filtros(); tabela(); });
+    $$('#pd-kpis [data-kf]').forEach(c => c.classList.toggle('on', c.dataset.kf !== '*' && c.dataset.kf === F.status));
+  }
+  function tabela() {
+    chipsPd();
+    const cols = [['dataSolicitacao', 'Data'], ['igreja', 'Igreja'], ['tipo', 'Tipo'], ['local', 'Local'], ['responsavel', 'Responsável / contato'], [null, 'E-mail(s)'], ['quantidade', 'Qtd. Máquinas'], ['status', 'Status'], [null, 'Observação'], [null, '']];
+    $('#pd-cab').innerHTML = '<tr>' + cols.map(c => '<th' + (c[0] ? ' data-ord="' + c[0] + '" style="cursor:pointer"' : '') + '>' + c[1] + (F.ord === c[0] ? (F.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+    $$('[data-ord]', $('#pd-cab')).forEach(th => th.onclick = () => { if (F.ord === th.dataset.ord) F.dir *= -1; else { F.ord = th.dataset.ord; F.dir = 1; } tabela(); });
+    const l = filtradas(), pg = paginar(l, F.pag, F.porPag), ed = pode('pedidos.alterar'), ex = pode('pedidos.excluir');
+    $('#pd-cont').textContent = milhar(l.length) + ' de ' + milhar(D.registros.length);
+    $('#pd-corpo').innerHTML = pg.itens.length ? pg.itens.map(r => { const g = ig(r);
+      return '<tr><td style="white-space:nowrap">' + esc(dataBr(r.dataSolicitacao)) + '<div class="sub mono">' + esc(r.id) + '</div>' +
+          (r.origem === 'formulario' ? '<span class="app-chip info" style="margin-top:4px" title="Enviada pela igreja no formulário externo · protocolo ' + esc(r.protocoloExterno || '') + '">' + ic('public', 13) + 'Formulário</span>' + (r.protocoloExterno ? '<div class="sub mono" style="margin-top:2px" title="Protocolo que a igreja recebeu ao enviar o formulário">' + esc(r.protocoloExterno) + '</div>' : '') : '') + '</td>' +
+        '<td>' + esc(g.nome || '—') + '<div class="sub">TOTVS ' + esc(r.igrejaId) + (g.status && g.status !== 'Ativo' ? ' · <b style="color:var(--warn)">' + esc(g.status) + '</b>' : '') +
+          (r.maquinasNoParque ? ' · <span title="Máquinas desta igreja no Parque de máquinas">' + ic('point_of_sale', 13) + ' ' + r.maquinasNoParque + ' no parque</span>' : '') + '</div></td>' +
+        '<td>' + (g.tipo ? '<span class="app-chip neutro">' + esc(tipoTxt(g.tipo)) + '</span>' : '<span class="muted">—</span>') + '</td>' +
+        '<td>' + esc(g.municipio || '') + (g.uf ? '/' + esc(g.uf) : '') + '<div class="sub">' + esc(g.regiao || '') + '</div></td>' +
+        '<td>' + esc(r.responsavel || '—') + '<div class="sub">' + esc(r.telefone || '') + '</div></td>' +
+        '<td style="max-width:220px;overflow-wrap:anywhere;font-size:12px">' + ((r.emails || []).length ? r.emails.map(esc).join('<br>') : '<span class="muted">—</span>') + '</td>' +
+        '<td style="text-align:center;font-weight:600">' + esc(r.quantidade || 1) + '</td>' +
+        '<td><span class="app-chip ' + (COR[r.status] || 'neutro') + '">' + esc(r.status) + '</span><div class="sub">' + esc(dataBr(r.statusData)) + '</div></td>' +
+        '<td style="max-width:280px;font-size:12px;white-space:pre-wrap">' + (r.obs ? esc(r.obs) : '<span class="muted">—</span>') + '</td>' +
+        '<td style="white-space:nowrap">' + (ed ? '<button type="button" class="app-btn" style="height:30px" data-ed="' + r.id + '" title="Editar esta solicitação">' + ic('edit', 16) + 'Editar</button> ' : '<button type="button" class="app-btn" style="height:30px" data-ed="' + r.id + '" title="Ver os dados desta solicitação">' + ic('open_in_new', 16) + 'Ver</button> ') +
+          (ex ? '<button class="btn-mini" data-ex="' + r.id + '" title="Excluir esta solicitação" aria-label="Excluir solicitação">' + ic('delete') + '</button>' : '') + '</td></tr>'; }).join('')
+      : '<tr><td colspan="10"><div class="app-vazio">' + (D.registros.length ? 'Nenhuma solicitação com esses filtros.' : 'Nenhuma solicitação registrada ainda.') + '</div></td></tr>';
+    $('#pd-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#pd-pag')).forEach(b => b.onclick = () => { F.pag = Number(b.dataset.pag); tabela(); });
+    $('[data-porpag]', $('#pd-pag')).onchange = e => { F.porPag = Number(e.target.value); F.pag = 1; tabela(); };
+    $$('[data-ed]', $('#pd-corpo')).forEach(b => b.onclick = () => formulario(D.registros.find(r => r.id === b.dataset.ed)));
+    $$('[data-ex]', $('#pd-corpo')).forEach(b => b.onclick = () => excluir(D.registros.find(r => r.id === b.dataset.ex)));
+  }
+
+  function excluir(r) {
+    confirmar('Excluir a solicitação <b>' + esc(r.id) + '</b> da igreja <b>' + esc(ig(r).nome || r.igrejaId) + '</b>? O registro fica oculto (exclusão lógica).', { titulo: 'Excluir solicitação', ok: 'Excluir', perigo: true, icone: 'delete' }).then(sim => {
+      if (!sim) return;
+      api('pedidos.excluir', { id: r.id, rev: r.rev }).then(() => { toast('Solicitação excluída.', 'ok'); ERP.irPara('pedidos'); }).catch(e => toast(msgErro(e), 'erro'));
+    });
+  }
+
+  /* --------------------------- formulário --------------------------- */
+  function formulario(r) {
+    const novo = !r, ed = novo ? pode('pedidos.incluir') : pode('pedidos.alterar'), dis = ed ? '' : ' disabled';
+    const campo = (id, rot, val, ph, cls, tipo) => '<div class="erp-campo ' + (cls || 's3') + '"><label for="' + id + '">' + rot + '</label><input id="' + id + '" type="' + (tipo || 'text') + '" value="' + esc(val == null ? '' : val) + '" placeholder="' + esc(ph || '') + '" autocomplete="off"' + dis + '></div>';
+    const m = modal({ titulo: novo ? 'Nova solicitação de máquina' : 'Solicitação ' + r.id, icone: 'add_shopping_cart', tamanho: 'largo',
+      subtitulo: novo ? 'Digite o código TOTVS e clique em Buscar: os dados da igreja vêm da base de igrejas.' : 'Registrada em ' + dataHoraBr(r.criadoEm) + ' por ' + quem(r.criadoPor) + '.' + (r.protocoloExterno ? ' Protocolo do formulário: ' + esc(r.protocoloExterno) + '.' : ''),
+      corpo: '<div class="erp-form"><div class="sec">Igreja</div>' +
+        '<div class="erp-campo s3"><label for="pd-cod">Código TOTVS <span class="req">*</span></label><div class="row gap-2"><input id="pd-cod" inputmode="numeric" style="flex:1" value="' + esc(r ? r.igrejaId : '') + '" placeholder="ex.: 456" autocomplete="off"' + dis + '>' +
+        (ed ? '<button class="app-btn" id="pd-buscar" type="button">' + ic('search') + 'Buscar</button>' : '') + '</div></div>' +
+        '<div class="erp-campo s3"><label>&nbsp;</label><div id="pd-aviso" style="font-size:12px"></div></div>' +
+        '<div class="s6" id="pd-igreja"></div>' +
+        '<div class="sec">Contato</div>' + campo('pd-resp', 'Responsável', r && r.responsavel, 'nome do dirigente / solicitante') + campo('pd-tel', 'Contato (telefone)', r && r.telefone, '(11) 99999-9999') +
+        campo('pd-email', 'E-mail(s) <span class="muted">(separe vários com ;)</span>', r && (r.emails || []).join('; '), 'igreja@gmail.com', 's6') +
+        '<div class="sec">Solicitação</div>' + campo('pd-data', 'Data da solicitação (e-mail) <span class="req">*</span>', r ? r.dataSolicitacao : hojeIso(), '', 's2', 'date') +
+        campo('pd-qtd', 'Qtd. de máquinas <span class="req">*</span>', r ? (r.quantidade || 1) : 1, '', 's2', 'number') +
+        '<div class="erp-campo s2"><label for="pd-st">Status</label><select id="pd-st"' + dis + '>' + D.status.map(s => '<option' + ((r ? r.status : 'Pendente') === s ? ' selected' : '') + '>' + s + '</option>').join('') + '</select></div>' +
+        '<div class="erp-campo s2"><label>Desde</label><div style="font-size:13px;padding-top:8px">' + (r ? esc(dataBr(r.statusData)) : '<span class="muted">—</span>') + '</div></div>' +
+        '<div class="erp-campo s6"><label for="pd-obs">Observação</label><textarea id="pd-obs" maxlength="2000" placeholder="Ex.: pediu 2 máquinas; assunto do e-mail; remanejamento sugerido…"' + dis + '>' + esc(r ? r.obs : '') + '</textarea></div>' +
+        (r && (r.historico || []).length ? '<div class="sec">Histórico de status</div><div class="s6" style="font-size:12px">' + r.historico.slice().reverse().map(h => '<div><b>' + esc(h.status) + '</b> · ' + esc(dataHoraBr(h.em)) + ' · ' + esc(quem(h.por)) + '</div>').join('') + '</div>' : '') +
+        '</div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>' + (ed ? 'Cancelar' : 'Fechar') + '</button>' + (ed ? '<button class="app-btn primario" id="pd-salvar">' + ic('save') + 'Salvar</button>' : '') + '</div>' });
+    const g = id => $('#' + id, m.raiz);
+    g('pd-qtd').min = 1; g('pd-qtd').max = 99; g('pd-qtd').step = 1;
+    let achada = r ? { igreja: r.igreja, codigo: r.igrejaId } : null;   // igreja confirmada para o código digitado
+
+    function mostrarIgreja(x) {
+      const linha = (rot, v, cls) => '<div class="erp-campo ' + (cls || 's2') + '"><label>' + rot + '</label><div style="font-size:13px">' + (v ? esc(v) : '<span class="muted">—</span>') + '</div></div>';
+      g('pd-igreja').innerHTML = x ? '<div class="erp-form" style="padding:12px;border-radius:10px;background:var(--container)">' +
+        linha('Igreja', x.nome, 's4') + linha('Tipo', tipoTxt(x.tipo)) + linha('Endereço', [x.endereco, x.bairro].filter(Boolean).join(' — '), 's4') + linha('CEP', x.cep) +
+        linha('Município / UF', [x.municipio, x.uf].filter(Boolean).join('/')) + linha('Região', x.regiao) + linha('Status', x.status) +
+        linha('Responsável (1º dirigente)', x.responsavel, 's3') + linha('Telefone na base', x.telefone || x.telefoneOriginal, 's3') + '</div>' : '';
+    }
+    mostrarIgreja(r && r.igreja);
+
+    function buscar() {
+      const cod = g('pd-cod').value.trim();
+      if (!/^\d+$/.test(cod)) { g('pd-aviso').innerHTML = '<span style="color:var(--bad)">Digite só os números do código TOTVS.</span>'; return Promise.resolve(); }
+      if (achada && String(achada.codigo) === cod) return Promise.resolve();
+      const b = g('pd-buscar'); botaoOcupado(b, true, 'Buscando…');
+      g('pd-aviso').innerHTML = '<span class="muted">Consultando a base de igrejas…</span>';
+      return api('pedidos.igreja', { igrejaId: cod }).then(x => {
+        botaoOcupado(b, false);
+        achada = { igreja: x.igreja, codigo: Number(cod) };
+        mostrarIgreja(x.igreja);
+        // Contato: preenche com a base só o que estiver vazio (não apaga o que já foi digitado).
+        if (!g('pd-resp').value.trim()) g('pd-resp').value = x.igreja.responsavel || '';
+        if (!g('pd-tel').value.trim()) g('pd-tel').value = x.igreja.telefone || x.igreja.telefoneOriginal || '';
+        if (!g('pd-email').value.trim() && x.emails.length) g('pd-email').value = x.emails.join('; ');
+        const av = [];
+        if (x.igreja.ativa === false) av.push('<span class="app-chip warn">Igreja ' + esc(x.igreja.status || 'inativa') + '</span>');
+        if (x.maquinasNoParque) av.push('<span class="app-chip info">' + ic('point_of_sale') + 'Já tem ' + x.maquinasNoParque + (x.maquinasNoParque === 1 ? ' máquina' : ' máquinas') + ' no parque</span>');
+        const outros = x.pendentes.filter(p => !r || p.id !== r.id);
+        if (outros.length) av.push('<span class="app-chip bad">Pendente em ' + outros.map(p => esc(p.id)).join(', ') + '</span>');
+        g('pd-aviso').innerHTML = av.join(' ') || '<span class="app-chip ok">' + ic('check') + 'Igreja encontrada</span>';
+      }).catch(e => { botaoOcupado(b, false); achada = null; mostrarIgreja(null); g('pd-aviso').innerHTML = '<span style="color:var(--bad)">' + esc(msgErro(e)) + '</span>'; throw e; });
+    }
+    if (ed) {
+      g('pd-buscar').onclick = () => buscar().catch(() => {});
+      g('pd-cod').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); buscar().catch(() => {}); } };
+      g('pd-cod').oninput = () => { if (achada && String(achada.codigo) !== g('pd-cod').value.trim()) { achada = null; mostrarIgreja(null); g('pd-aviso').innerHTML = '<span class="muted">Clique em Buscar para trazer os dados da igreja.</span>'; } };
+      g('pd-obs').onblur = () => { g('pd-obs').value = frase(g('pd-obs').value); };
+      const bs = g('pd-salvar');
+      bs.onclick = () => {
+        const salvar = () => {
+          botaoOcupado(bs, true);
+          return api('pedidos.salvar', { id: r ? r.id : '', rev: r ? r.rev : null, igrejaId: g('pd-cod').value, responsavel: g('pd-resp').value, telefone: g('pd-tel').value,
+            emails: g('pd-email').value, dataSolicitacao: g('pd-data').value, quantidade: g('pd-qtd').value, status: g('pd-st').value, obs: frase(g('pd-obs').value) })
+            .then(x => { m.fechar(); toast('Solicitação ' + x.registro.id + ' salva.', 'ok'); ERP.irPara('pedidos'); })
+            .catch(e => { botaoOcupado(bs, false); toast(msgErro(e), 'erro'); });
+        };
+        if (achada && String(achada.codigo) === g('pd-cod').value.trim()) salvar();
+        else buscar().then(salvar).catch(() => {});
+      };
+    }
+  }
+})();
+</script>

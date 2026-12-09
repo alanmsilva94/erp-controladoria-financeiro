@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ERP Controladoria & Financeiro</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
+<?!= include('ui_logo') ?>
+<?!= include('ui_css') ?>
+<script>try { if (localStorage.getItem('app_tema') === 'escuro') document.documentElement.classList.add('dark'); } catch (e) {}</script>
+</head>
+<body>
+<aside id="menu"></aside>
+<div id="fundo-menu"></div>
+<div id="app-corpo">
+  <div id="cabeca"><header id="topo"></header></div>
+  <main id="conteudo"><div class="erp-carregando"><span class="material-symbols-outlined app-gira">progress_activity</span>Carregando…</div></main>
+</div>
+<div id="app-toast"></div>
+<div id="ext-tip" class="ext-tip"></div>
+<script>window.ERP_SESSAO = <?!= JSON.stringify(SESSAO) ?>; window.ERP_VERSAO = <?!= JSON.stringify(VERSAO) ?>; window.ERP_URL = <?!= JSON.stringify(APP_URL) ?>;</script>
+<?!= include('ui_js_base') ?>
+<?!= include('ui_js_solicitacoes') ?>
+<?!= include('ui_js_extratos') ?>
+<?!= include('ui_js_maquinas') ?>
+<?!= include('ui_js_baixadas') ?>
+<?!= include('ui_js_trocas') ?>
+<?!= include('ui_js_operacoes') ?>
+<?!= include('ui_js_maquinas') ?>
+<?!= include('ui_js_pedidos') ?>
+<?!= include('ui_js_coleta') ?>
+<?!= include('ui_js_config') ?>
+<?!= include('ui_js_igrejas') ?>
+<script>ERP.iniciar();</script>
+</body>
+</html>

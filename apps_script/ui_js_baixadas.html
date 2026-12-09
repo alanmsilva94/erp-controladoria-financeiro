@@ -1,0 +1,95 @@
+<!-- ui_js_baixadas: seção "Máquinas fora de uso" exibida dentro da aba Inconsistências (seletor Pendências | Máquinas fora de uso).
+     Lista as máquinas com situação Substituída ou Baixada (data de saída, quem entrou no lugar ou motivo da baixa), com filtro por situação,
+     busca, filtros por ano e UF, exportação e acesso à ficha. Lê os mesmos dados do Parque (maquinas.parque). Uso: ERP.secaoBaixadas(container) -> Promise. -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, semAcento, dataBr, dataHoraBr, quem, api, msgErro, toast, botaoOcupado, exportarXlsx, paginar } = ERP;
+  const SIT = { substituida: ['neutro', 'Substituída'], baixada: ['bad', 'Baixada'] };
+  let L = null;   // máquinas fora de uso (substituídas e baixadas)
+  const F = { busca: '', sit: '', ano: '', uf: '', ord: 'dataSaida', dir: -1, pag: 1, porPag: 50 };
+  const pdvTxt = p => p == null || p === '' ? '—' : p;
+  const subTxt = m => m.substituidaPor ? 'PDV ' + pdvTxt(m.substituidaPor.pdv) + ' · ' + (m.substituidaPor.serie || '') : '';
+  const buscaDe = m => semAcento([m.pdv, m.serie, m.modelo, m.igreja, m.igrejaId, m.municipio, m.uf, m.motivoBaixa, m.baixadaPor, subTxt(m), (m.pdvAnteriores || []).map(p => p.pdv).join(' ')].join(' '));
+  const anoDe = m => String(m.dataSaida || '').slice(0, 4);
+  const chipSit = s => '<span class="app-chip ' + (SIT[s] || SIT.baixada)[0] + '">' + (SIT[s] || SIT.baixada)[1] + '</span>';
+
+  ERP.secaoBaixadas = function (c) {
+    c.innerHTML = '<div class="erp-carregando">' + ic('progress_activity').replace('material-symbols-outlined', 'material-symbols-outlined app-gira') + 'Carregando máquinas fora de uso…</div>';
+    return api('maquinas.parque').then(d => {
+      L = d.maquinas.filter(m => m.situacao === 'baixada' || m.situacao === 'substituida');
+      L.forEach(m => { m._busca = buscaDe(m); m._sit = (SIT[m.situacao] || [])[1]; m._sub = m.substituidaPor ? String(m.substituidaPor.pdv == null ? '' : m.substituidaPor.pdv) : ''; });
+      const nSub = L.filter(m => m.situacao === 'substituida').length, nBx = L.length - nSub;
+      const ano = String(new Date().getFullYear());
+      const noAno = L.filter(m => anoDe(m) === ano).length;
+      const ultima = L.reduce((u, m) => (m.dataSaida || '') > (u ? u.dataSaida || '' : '') ? m : u, null);
+      const kpi = (cls, rot, i, v, sub) => '<div class="c3 app-kpi ' + cls + '"><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+      c.innerHTML = '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('history') + '</div><div><div class="tt">Máquinas fora de uso</div>' +
+        '<p><b>Substituída</b>: outra máquina entrou no lugar (Registrar substituição). <b>Baixada</b>: saiu sem substituta (recolhida, perdida, devolvida, cancelada). Nenhuma conta como ativa, mas o histórico fica preservado. Para desfazer, abra a ficha: baixa usa <b>Reativar</b>; substituição se desfaz excluindo a substituição.</p></div></div></div>' +
+        '<div class="g gap-4">' + kpi('hero', 'Fora de uso', 'history', milhar(L.length), 'atualizado em ' + esc(dataHoraBr(d.atualizadoEm))) +
+        kpi('', 'Substituídas', 'sync_alt', milhar(nSub), 'outra máquina entrou no lugar') +
+        kpi('', 'Baixadas', 'block', milhar(nBx), 'saíram sem substituta') +
+        kpi('', 'Saídas em ' + ano, 'calendar_month', milhar(noAno), ultima ? 'última em ' + esc(dataBr(ultima.dataSaida)) + ' · PDV ' + esc(pdvTxt(ultima.pdv)) : 'nenhuma saída registrada') + '</div>' +
+        '<div class="app-panel" style="gap:12px"><div class="erp-filtros" id="bxl-filtros"></div><div class="app-tablewrap"><table class="app-table compacta"><thead id="bxl-cab"></thead><tbody id="bxl-corpo"></tbody></table></div><div id="bxl-pag"></div></div>';
+      filtros(); tabela();
+    });
+  };
+
+  function filtros() {
+    const opt = (v, t, at) => '<option value="' + esc(v) + '"' + (String(at) === String(v) ? ' selected' : '') + '>' + esc(t) + '</option>';
+    const n = s => milhar(L.filter(m => m.situacao === s).length);
+    const anos = Array.from(new Set(L.map(anoDe).filter(Boolean))).sort().reverse();
+    const ufs = Array.from(new Set(L.map(m => m.uf).filter(Boolean))).sort();
+    $('#bxl-filtros').innerHTML = '<div class="caixa-busca">' + ic('search') + '<input id="bxl-busca" type="search" placeholder="PDV, série, igreja, código, município, motivo" value="' + esc(F.busca) + '"></div>' +
+      '<select class="app-sel" data-f="sit">' + opt('', 'Todas (' + milhar(L.length) + ')', F.sit) + opt('substituida', 'Substituídas (' + n('substituida') + ')', F.sit) + opt('baixada', 'Baixadas (' + n('baixada') + ')', F.sit) + '</select>' +
+      '<select class="app-sel" data-f="ano">' + opt('', 'Todos os anos', F.ano) + anos.map(a => opt(a, a + ' (' + L.filter(m => anoDe(m) === a).length + ')', F.ano)).join('') + '</select>' +
+      '<select class="app-sel" data-f="uf">' + opt('', 'Todas as UFs', F.uf) + ufs.map(u => opt(u, u, F.uf)).join('') + '</select>' +
+      '<button type="button" class="app-btn" id="bxl-limpar" title="Limpar todos os filtros">' + ic('close') + 'Limpar</button>' +
+      '<button type="button" class="app-btn" id="bxl-exp">' + ic('download') + 'Exportar filtradas (.xlsx)</button>' +
+      '<span class="erp-cont" id="bxl-cont"></span>';
+    $('#bxl-busca').oninput = e => { F.busca = e.target.value; F.pag = 1; tabela(); };
+    $$('[data-f]', $('#bxl-filtros')).forEach(s => s.onchange = () => { F[s.dataset.f] = s.value; F.pag = 1; tabela(); });
+    $('#bxl-limpar').onclick = () => { Object.assign(F, { busca: '', sit: '', ano: '', uf: '', pag: 1 }); filtros(); tabela(); };
+    $('#bxl-exp').onclick = () => {
+      const b = $('#bxl-exp'); botaoOcupado(b, true, 'Gerando…');
+      exportarXlsx('Maquinas_Fora_de_Uso.xlsx', 'Fora de uso', [['_sit', 'Situação', 12], [m => dataBr(m.dataSaida), 'Data de saída', 12],
+        [m => m.substituidaPor ? m.substituidaPor.pdv : '', 'Substituída por (PDV)', 12], [m => m.substituidaPor ? m.substituidaPor.serie : '', 'Substituída por (série)', 16],
+        ['motivoBaixa', 'Motivo da baixa', 40], [m => m.baixadaPor ? quem(m.baixadaPor) : '', 'Baixada por', 16],
+        ['pdv', 'PDV', 8], ['serie', 'Nº de série', 16], ['modelo', 'Modelo', 10], [m => dataBr(m.dataAtivacao), 'Ativação', 11],
+        [m => (m.pdvAnteriores || []).map(p => p.pdv).join(', '), 'PDVs anteriores', 14],
+        ['igrejaId', 'Código TOTVS', 12], ['igreja', 'Igreja', 40], ['tipoIgreja', 'Tipo da igreja', 14], ['regiao', 'Região'], ['uf', 'UF', 5], ['municipio', 'Município', 24],
+        ['responsavel', 'Responsável', 30], ['telefone', 'Telefone', 18], ['emails', 'E-mail(s)', 36], ['obs', 'Observação', 40]], filtradas())
+        .then(n => { botaoOcupado(b, false); toast(milhar(n) + ' máquinas exportadas.', 'ok'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+  function filtradas() {
+    const q = semAcento(F.busca.trim());
+    const l = L.filter(m => (!F.sit || m.situacao === F.sit) && (!q || m._busca.indexOf(q) >= 0) && (!F.ano || anoDe(m) === F.ano) && (!F.uf || m.uf === F.uf));
+    const k = F.ord;
+    return l.sort((a, b) => { const x = a[k], y = b[k]; if (x == null || x === '') return 1; if (y == null || y === '') return -1;
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true })) * F.dir; });
+  }
+  function tabela() {
+    const cols = [['dataSaida', 'Data de saída'], ['_sit', 'Situação'], ['pdv', 'PDV'], ['serie', 'Série / modelo'], ['igreja', 'Igreja'], ['municipio', 'Local'], ['_sub', 'Substituída por'], ['motivoBaixa', 'Motivo da baixa'], [null, '']];
+    $('#bxl-cab').innerHTML = '<tr>' + cols.map(c => '<th' + (c[0] ? ' data-ord="' + c[0] + '" style="cursor:pointer"' : '') + '>' + c[1] + (F.ord === c[0] ? (F.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+    $$('[data-ord]', $('#bxl-cab')).forEach(th => th.onclick = () => { if (F.ord === th.dataset.ord) F.dir *= -1; else { F.ord = th.dataset.ord; F.dir = th.dataset.ord === 'dataSaida' ? -1 : 1; } tabela(); });
+    const l = filtradas(), pg = paginar(l, F.pag, F.porPag);
+    $('#bxl-cont').textContent = milhar(l.length) + ' de ' + milhar(L.length);
+    const traco = '<span class="muted">—</span>';
+    $('#bxl-corpo').innerHTML = pg.itens.length ? pg.itens.map(m =>
+      '<tr><td class="nowrap"><b>' + esc(dataBr(m.dataSaida) || '—') + '</b></td>' +
+      '<td>' + chipSit(m.situacao) + '</td>' +
+      '<td class="mono"><b>' + esc(pdvTxt(m.pdv)) + '</b>' + ((m.pdvAnteriores || []).length ? '<div class="sub" title="PDVs anteriores">antes ' + m.pdvAnteriores.map(p => esc(p.pdv)).join(', ') + '</div>' : '') + '</td>' +
+      '<td class="mono">' + esc(m.serie || '—') + '<div class="sub">' + esc(m.modelo) + '</div></td>' +
+      '<td>' + (m.igreja ? esc(m.igreja) + '<div class="sub">TOTVS ' + esc(m.igrejaId) + '</div>' : '<span class="muted">Igreja a identificar</span>') + '</td>' +
+      '<td>' + esc(m.municipio) + (m.uf ? '/' + esc(m.uf) : '') + '<div class="sub">' + esc(m.regiao) + '</div></td>' +
+      '<td class="mono">' + (m.substituidaPor ? '<b>PDV ' + esc(pdvTxt(m.substituidaPor.pdv)) + '</b><div class="sub">' + esc(m.substituidaPor.serie || '') + '</div>' : traco) + '</td>' +
+      '<td style="max-width:300px;overflow-wrap:anywhere">' + (m.motivoBaixa ? esc(m.motivoBaixa) + (m.baixadaPor ? '<div class="sub">por ' + esc(quem(m.baixadaPor)) + '</div>' : '') : traco) + '</td>' +
+      '<td class="nowrap"><button type="button" class="app-btn" style="height:30px" data-ficha="' + esc(m.id) + '" title="Abrir a ficha da máquina (histórico e cadeia de substituições)" aria-label="Abrir a ficha da máquina">' + ic('open_in_new', 16) + 'Ficha</button></td></tr>').join('')
+      : '<tr><td colspan="9"><div class="app-vazio">' + (L.length ? 'Nenhuma máquina fora de uso com esses filtros.' : 'Nenhuma máquina fora de uso até agora.') + '</div></td></tr>';
+    $('#bxl-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#bxl-pag')).forEach(b => b.onclick = () => { F.pag = Number(b.dataset.pag); tabela(); });
+    $('[data-porpag]', $('#bxl-pag')).onchange = e => { F.porPag = Number(e.target.value); F.pag = 1; tabela(); };
+    $$('[data-ficha]', $('#bxl-corpo')).forEach(b => b.onclick = () => ERP.fichaMaquina(b.dataset.ficha));
+  }
+})();
+</script>

@@ -1,0 +1,185 @@
+<!-- ui_js_trocas: Substituição de máquinas — escolhe a máquina que saiu e informa a que entrou (cadastra na hora se for nova); o parque é atualizado na mesma operação. -->
+<script>
+(function () {
+const { $, $$, esc, ic, milhar, semAcento, hojeIso, dataBr, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, pode, exportarXlsx, paginar } = ERP;
+let D = null; // dados da tela
+const F = { busca: '', situacao: '', pag: 1, porPag: 50 };
+const SITR = { ativa: 'ativa', estoque: 'em estoque', substituida: 'substituída', baixada: 'baixada' };
+const pdvTxt = p => p == null || p === '' ? '—' : p;
+
+function chips(a) { return (a || []).map(t => '<span class="app-chip ' + (t === 'nao_aplicada' ? 'bad' : 'warn') + '">' + esc(D.rotulos[t] || t) + '</span>').join(' '); }
+function maq(pdv, serie, extra) { return '<b class="mono">PDV ' + esc(pdvTxt(pdv)) + '</b><div class="sub mono">' + esc(serie) + '</div>' + (extra ? '<div class="sub">' + extra + '</div>' : ''); }
+
+ERP.registrar({
+id: 'trocas', titulo: 'Substituição de máquinas', perm: 'trocas.ver',
+render: function (c) {
+return api('trocas.listar').then(d => {
+D = d;
+D.registros.forEach(r => { r._busca = semAcento([r.id, r.pdvAntigo, r.serieAntiga, r.pdvAtual, r.serieAtual, r.igrejaId, r.igreja ? r.igreja.nome : '', r.igreja ? r.igreja.municipio : '', r.solicitacaoId, r.obs].join(' ')); });
+const rs = D.registros, igs = new Set(rs.map(r => r.igrejaId)).size, comAl = rs.filter(r => r.alertas.length).length, naoAp = rs.filter(r => r.alertas.indexOf('nao_aplicada') >= 0).length;
+const kpi = (cls, rot, i, v, sub) => '<div class="c3 app-kpi ' + cls + '"><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+c.innerHTML = '<div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('point_of_sale') + 'MÁQUINAS DE CARTÃO</div>' +
+'<h1 style="margin-top:8px">Substituição de máquinas</h1><p>Registre qual máquina saiu e qual entrou no lugar. O parque é atualizado na hora: a antiga passa a <b>substituída</b> (sai da contagem de ativas) e a nova é cadastrada, se ainda não existir.</p></div>' +
+'<div class="row gap-2">' + (pode('trocas.incluir') ? '<button class="app-btn primario" id="tr-novo">' + ic('add') + 'Registrar substituição</button>' : '') +
+'<button class="app-btn" id="tr-exp">' + ic('download') + 'Exportar (.xlsx)</button></div></div>' +
+'<div class="g gap-4">' + kpi('hero', 'Substituições', 'sync_alt', milhar(rs.length), 'máquinas trocadas e PDVs trocados') +
+kpi('', 'Igrejas atendidas', 'church', milhar(igs), 'pelo código TOTVS') +
+kpi(comAl ? 'an-kpi-bad' : '', 'Com alerta', 'report', milhar(comAl), 'conferir com o parque de máquinas') +
+kpi(naoAp ? 'an-kpi-bad' : '', 'Não aplicadas', 'sync_problem', milhar(naoAp), naoAp ? 'exclua e registre de novo' : 'todas refletidas no parque') + '</div>' +
+'<div class="app-panel" style="gap:12px"><div class="erp-filtros"><div class="caixa-busca">' + ic('search') + '<input id="tr-busca" type="search" placeholder="PDV, série, igreja, código, solicitação" value="' + esc(F.busca) + '"></div>' +
+'<select class="app-sel" id="tr-sit"><option value="">Qualquer situação</option><option value="alerta">Com alerta</option><option value="ok">Sem alerta</option><option value="equipamento">Troca de máquina</option><option value="troca_pdv">Mesma máquina, PDV novo</option></select>' +
+'<span class="erp-cont" id="tr-cont"></span></div>' +
+'<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Saiu (máquina antiga)</th><th></th><th>Entrou (máquina atual)</th><th>Igreja</th><th>Data</th><th>Alertas</th><th>Registro</th><th></th></tr></thead><tbody id="tr-corpo"></tbody></table></div><div id="tr-pag"></div></div></div>';
+$('#tr-sit').value = F.situacao;
+$('#tr-busca').oninput = e => { F.busca = e.target.value; F.pag = 1; tabela(); };
+$('#tr-sit').onchange = e => { F.situacao = e.target.value; F.pag = 1; tabela(); };
+if ($('#tr-novo')) $('#tr-novo').onclick = () => formulario(null);
+$('#tr-exp').onclick = () => {
+const b = $('#tr-exp'); botaoOcupado(b, true, 'Gerando…');
+exportarXlsx('Substituicao_de_Maquinas.xlsx', 'Substituições', [['id', 'Registro', 12], ['tipoRotulo', 'Tipo', 22], [r => dataBr(r.dataSubstituicao), 'Data', 11], ['pdvAntigo', 'PDV antigo', 11], ['serieAntiga', 'Nº série antigo', 16], ['pdvAtual', 'PDV atual', 10], ['serieAtual', 'Nº série atual', 16],
+['igrejaId', 'Código TOTVS', 12], [r => r.igreja ? r.igreja.nome : '', 'Igreja', 40], [r => r.igreja ? r.igreja.municipio : '', 'Município', 24], [r => r.igreja ? r.igreja.uf : '', 'UF', 5],
+['solicitacaoId', 'Solicitação', 14], ['obs', 'Observação', 30], [r => r.alertas.map(a => D.rotulos[a]).join('; '), 'Alertas', 40], [r => dataHoraBr(r.criadoEm), 'Registrado em', 18], [r => quem(r.criadoPor), 'Registrado por', 16]], filtradas())
+.then(n => { botaoOcupado(b, false); toast(milhar(n) + ' substituições exportadas.', 'ok'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+};
+tabela();
+if (ERP._novaSubstituicao && pode('trocas.incluir')) { const p = ERP._novaSubstituicao; ERP._novaSubstituicao = null; formulario(null, p.maquinaAntigaId); }
+});
+}
+});
+
+function filtradas() {
+const q = semAcento(F.busca.trim());
+return D.registros.filter(r => {
+if (q && r._busca.indexOf(q) < 0) return false;
+if (F.situacao === 'alerta' && !r.alertas.length) return false;
+if (F.situacao === 'ok' && r.alertas.length) return false;
+if ((F.situacao === 'equipamento' || F.situacao === 'troca_pdv') && r.tipo !== F.situacao) return false;
+return true;
+}).sort((a, b) => String(b.dataSubstituicao).localeCompare(String(a.dataSubstituicao)) || (b.id < a.id ? -1 : 1));
+}
+
+function tabela() {
+const l = filtradas(), pg = paginar(l, F.pag, F.porPag), ed = pode('trocas.alterar'), ex = pode('trocas.excluir');
+$('#tr-cont').textContent = milhar(l.length) + ' de ' + milhar(D.registros.length);
+$('#tr-corpo').innerHTML = pg.itens.length ? pg.itens.map(r => {
+const exAnt = r.tipo === 'troca_pdv' ? '<span class="app-chip info">mesma máquina</span>' : r.antiga.noParque ? esc(r.antiga.modelo) + ' · ' + esc(SITR[r.antiga.situacao] || '') : '<span class="muted">fora do parque</span>';
+const exAtu = r.atual.noParque ? esc(r.atual.modelo) + ' · ' + esc(SITR[r.atual.situacao] || '') : '<span class="muted">fora do parque</span>';
+return '<tr><td>' + maq(r.pdvAntigo, r.serieAntiga, exAnt) + '</td><td style="text-align:center;color:var(--mut)">' + ic('arrow_forward') + '</td><td>' + maq(r.pdvAtual, r.serieAtual, exAtu) + '</td>' +
+'<td>' + (r.igreja ? esc(r.igreja.nome) + '<div class="sub">TOTVS ' + esc(r.igrejaId) + ' · ' + esc(r.igreja.municipio) + '/' + esc(r.igreja.uf) + '</div>' : '<span class="muted">TOTVS ' + esc(r.igrejaId) + '</span>') +
+(r.solicitacaoId ? '<div class="sub">Solicitação ' + esc(r.solicitacaoId) + '</div>' : '') + '</td>' +
+'<td class="nowrap">' + esc(dataBr(r.dataSubstituicao)) + '</td>' +
+'<td>' + (chips(r.alertas) || '<span class="app-chip ok">' + ic('check') + 'ok</span>') + '</td>' +
+'<td style="font-size:12px">' + esc(dataHoraBr(r.criadoEm)) + '<div class="sub">' + esc(quem(r.criadoPor)) + ' · <span class="mono">' + esc(r.id) + '</span></div>' + (r.obs ? '<div class="sub">' + esc(r.obs) + '</div>' : '') + '</td>' +
+'<td style="white-space:nowrap">' + (r.atual.id ? '<button class="btn-mini" data-fx="' + esc(r.atual.id) + '" title="Ficha da máquina atual">' + ic('open_in_new') + '</button> ' : '') +
+(ed ? '<button class="btn-mini" data-ed="' + r.id + '" title="Editar data, solicitação e observação">' + ic('edit') + '</button> ' : '') + (ex ? '<button class="btn-mini" data-ex="' + r.id + '" title="Excluir e desfazer no parque">' + ic('delete') + '</button>' : '') + '</td></tr>';
+}).join('') : '<tr><td colspan="8"><div class="app-vazio">Nenhuma substituição com esses filtros.</div></td></tr>';
+$('#tr-pag').innerHTML = pg.html;
+$$('[data-pag]', $('#tr-pag')).forEach(b => b.onclick = () => { F.pag = Number(b.dataset.pag); tabela(); });
+$('[data-porpag]', $('#tr-pag')).onchange = e => { F.porPag = Number(e.target.value); F.pag = 1; tabela(); };
+$$('[data-ed]', $('#tr-corpo')).forEach(b => b.onclick = () => formEditar(D.registros.find(r => r.id === b.dataset.ed)));
+$$('[data-ex]', $('#tr-corpo')).forEach(b => b.onclick = () => excluir(D.registros.find(r => r.id === b.dataset.ex)));
+$$('[data-fx]', $('#tr-corpo')).forEach(b => b.onclick = () => ERP.fichaMaquina && ERP.fichaMaquina(b.dataset.fx));
+}
+
+function excluir(r) {
+const txt = r.tipo === 'troca_pdv' ? 'A máquina volta ao PDV ' + esc(pdvTxt(r.pdvAntigo)) + '.' :
+'A máquina antiga (PDV ' + esc(pdvTxt(r.pdvAntigo)) + ') volta a <b>ativa</b>. A que entrou (PDV ' + esc(pdvTxt(r.pdvAtual)) + ')' + (r.maquinaNovaCriada ? ' foi cadastrada por esta substituição e será excluída, se não tiver outro vínculo.' : ' continua no parque, sem o vínculo.');
+confirmar('Excluir a substituição <b>' + esc(r.id) + '</b>?<br><br>' + txt + ' Use só para corrigir um registro feito por engano.', { titulo: 'Excluir substituição', ok: 'Excluir e desfazer', perigo: true, icone: 'delete' }).then(sim => {
+if (!sim) return;
+api('trocas.excluir', { id: r.id, rev: r.rev }).then(x => { toast('Substituição excluída' + (x.parqueAtualizado ? ' e desfeita no parque.' : '.'), 'ok'); ERP.irPara('trocas'); }).catch(e => toast(msgErro(e), 'erro'));
+});
+}
+
+/* ---------- seletor de máquina: busca no catálogo (máquinas em uso) ---------- */
+function seletor(raiz, idp, filtro, aoEscolher) {
+const inp = $('#' + idp + '-q', raiz), lista = $('#' + idp + '-l', raiz), esc2 = $('#' + idp + '-sel', raiz);
+function desenhar() {
+const q = semAcento(inp.value.trim());
+const l = D.catalogo.filter(filtro).filter(m => !q || semAcento([m.pdv, m.serie, m.igreja, m.igrejaId, m.municipio].join(' ')).indexOf(q) >= 0).slice(0, 8);
+lista.innerHTML = q ? (l.map(m => '<button type="button" class="app-link" data-m="' + esc(m.id) + '" style="display:block;text-align:left;padding:4px 0;width:100%"><b class="mono">PDV ' + esc(pdvTxt(m.pdv)) + '</b> · <span class="mono">' + esc(m.serie) + '</span> · ' + esc(m.modelo) +
+' <span class="muted">' + esc(m.igreja || 'igreja a identificar') + (m.municipio ? ' · ' + esc(m.municipio) + '/' + esc(m.uf) : '') + (m.situacao === 'estoque' ? ' · em estoque' : '') + '</span></button>').join('') || '<span class="muted">Nenhuma máquina em uso encontrada.</span>') : '';
+$$('[data-m]', lista).forEach(b => b.onclick = () => escolher(b.dataset.m));
+}
+function escolher(id) {
+const m = D.catalogo.find(x => x.id === id); if (!m) return;
+inp.value = ''; lista.innerHTML = '';
+esc2.innerHTML = '<div class="app-callout info" style="margin:0"><div><b class="mono">PDV ' + esc(pdvTxt(m.pdv)) + '</b> · <span class="mono">' + esc(m.serie) + '</span> · ' + esc(m.modelo) + '<div class="sub">' + esc(m.igreja || 'Igreja a identificar') +
+(m.igrejaId != null ? ' · TOTVS ' + esc(m.igrejaId) : '') + (m.municipio ? ' · ' + esc(m.municipio) + '/' + esc(m.uf) : '') + '</div></div></div>';
+esc2.dataset.id = m.id; aoEscolher(m);
+}
+inp.oninput = desenhar;
+return { escolher: escolher, id: () => esc2.dataset.id || '' };
+}
+
+function formulario(_, antigaId) {
+const m = modal({ titulo: 'Registrar substituição', icone: 'sync_alt', tamanho: 'largo', naoFecharFora: true, subtitulo: 'Escolha a máquina que saiu e informe a que entrou no lugar. O parque é atualizado ao salvar.',
+corpo: '<div class="erp-form"><div class="sec">1. Máquina que saiu</div>' +
+'<div class="erp-campo s6"><label for="sa-q">Buscar por PDV, série ou igreja <span class="req">*</span></label><input id="sa-q" placeholder="ex.: 380, JA85006105 ou nome da igreja" autocomplete="off"><div id="sa-l"></div><div id="sa-sel" style="margin-top:6px"></div></div>' +
+'<div class="erp-campo s2"><label for="tr-dt">Data da substituição <span class="req">*</span></label><input id="tr-dt" type="date" value="' + hojeIso() + '"></div>' +
+'<div class="erp-campo s4"><label for="tr-sol">Solicitação de troca (opcional)</label><select id="tr-sol"><option value="">Nenhuma</option></select>' +
+'<label class="row gap-2" id="tr-res-l" style="font-size:12px;margin-top:6px" hidden><input type="checkbox" id="tr-res" checked> Marcar a solicitação como <b>Resolvido</b></label></div>' +
+'<div class="sec">2. Máquina que entrou</div><div class="erp-campo s6"><div class="row wrap gap-3" style="font-size:13px">' +
+'<label class="row gap-2"><input type="radio" name="tr-modo" value="nova" checked> Máquina nova (cadastrar agora)</label>' +
+'<label class="row gap-2"><input type="radio" name="tr-modo" value="existente"> Máquina já cadastrada</label>' +
+'<label class="row gap-2"><input type="radio" name="tr-modo" value="mesma"> Mesma máquina, PDV novo</label></div></div>' +
+'<div class="s6 erp-form" id="md-nova" style="padding:0">' +
+'<div class="erp-campo s2"><label for="nv-serie">Nº de série <span class="req">*</span></label><input id="nv-serie" autocomplete="off" placeholder="ex.: AB1C00000000"></div>' +
+'<div class="erp-campo s2"><label for="nv-pdv">PDV</label><input id="nv-pdv" inputmode="numeric" autocomplete="off" placeholder="vazio = a identificar"></div>' +
+'<div class="erp-campo s2"><label for="nv-mod">Modelo <span class="req">*</span></label><select id="nv-mod"><option value="">Escolha…</option>' + D.modelos.map(x => '<option>' + esc(x) + '</option>').join('') + '</select></div>' +
+'<div class="erp-campo s2"><label for="nv-ig">Código TOTVS</label><input id="nv-ig" inputmode="numeric" autocomplete="off" placeholder="mesma igreja da antiga"></div>' +
+'<div class="erp-campo s4"><label>&nbsp;</label><div class="muted" style="font-size:12px">Vazio = a nova fica na mesma igreja da máquina que saiu.</div></div></div>' +
+'<div class="s6" id="md-existente" hidden><div class="erp-campo"><label for="se-q">Buscar a máquina que entrou</label><input id="se-q" placeholder="PDV, série ou igreja" autocomplete="off"><div id="se-l"></div><div id="se-sel" style="margin-top:6px"></div></div></div>' +
+'<div class="s6 erp-form" id="md-mesma" style="padding:0" hidden><div class="erp-campo s2"><label for="ms-pdv">PDV novo <span class="req">*</span></label><input id="ms-pdv" inputmode="numeric" autocomplete="off"></div>' +
+'<div class="erp-campo s4"><label>&nbsp;</label><div class="muted" style="font-size:12px">A credenciadora trocou só o PDV; a máquina (série) continua a mesma. O PDV antigo fica no histórico.</div></div></div>' +
+'<div class="erp-campo s6"><label for="tr-obs">Observação</label><input id="tr-obs" maxlength="1000" placeholder="ex.: protocolo Inter 26…; máquina antiga recolhida em 28/10"></div></div>',
+rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" id="tr-salvar">' + ic('save') + 'Salvar substituição</button></div>' });
+const g = id => $('#' + id, m.raiz);
+let antiga = null;
+function solicitacoes() {
+const s = g('tr-sol'), at = s.value, l = D.solicitacoesAbertas.slice();
+const casa = x => antiga && ((x.maquinaId && x.maquinaId === antiga.id) || String(x.serie || '').toUpperCase() === String(antiga.serie).toUpperCase() || String(x.numero) === String(antiga.pdv));
+l.sort((a, b) => (casa(b) ? 1 : 0) - (casa(a) ? 1 : 0) || String(b.id).localeCompare(String(a.id)));
+s.innerHTML = '<option value="">Nenhuma</option>' + l.map(x => '<option value="' + esc(x.id) + '">' + (casa(x) ? '★ ' : '') + esc(x.id) + ' · Nº ' + esc(x.numero) + ' · ' + esc(x.status) + ' · ' + esc(String(x.problema || '').slice(0, 40)) + '</option>').join('');
+const sug = l.find(casa); s.value = at && l.some(x => x.id === at) ? at : sug ? sug.id : '';
+g('tr-res-l').hidden = !s.value;
+}
+g('tr-sol').onchange = () => { g('tr-res-l').hidden = !g('tr-sol').value; };
+const selA = seletor(m.raiz, 'sa', x => true, x => { antiga = x; solicitacoes(); g('nv-ig').placeholder = x.igrejaId != null ? 'mesma da antiga: ' + x.igrejaId : 'igreja a identificar'; });
+const selN = seletor(m.raiz, 'se', x => !antiga || (x.id !== antiga.id && !x.substituiu), () => {});
+const modo = () => (m.raiz.querySelector('[name=tr-modo]:checked') || {}).value || 'nova';
+$$('[name=tr-modo]', m.raiz).forEach(r => r.onchange = () => { ['nova', 'existente', 'mesma'].forEach(k => { g('md-' + k).hidden = modo() !== k; }); });
+solicitacoes();
+if (antigaId) selA.escolher(antigaId);
+const bs = g('tr-salvar');
+bs.onclick = () => {
+const dados = { maquinaAntigaId: selA.id(), dataSubstituicao: g('tr-dt').value, solicitacaoId: g('tr-sol').value, resolverSolicitacao: !!g('tr-sol').value && g('tr-res').checked,
+obs: g('tr-obs').value, modo: modo(), nova: { serie: g('nv-serie').value, pdv: g('nv-pdv').value, modelo: g('nv-mod').value, igrejaId: g('nv-ig').value }, maquinaNovaId: selN.id(), pdvNovo: g('ms-pdv').value };
+if (!dados.maquinaAntigaId) { toast('Escolha a máquina que saiu.', 'erro'); return; }
+botaoOcupado(bs, true);
+ERP.enviarComConfirmacao('trocas.salvar', dados).then(r => {
+botaoOcupado(bs, false); if (!r) return;
+m.fechar();
+toast('Substituição ' + r.registro.id + ' registrada e aplicada no parque' + (r.solicitacaoResolvida ? '; solicitação ' + r.solicitacaoResolvida + ' marcada como Resolvido' : '') + '.' + (r.avisoSolicitacao ? ' ' + r.avisoSolicitacao : ''), r.avisoSolicitacao ? 'erro' : 'ok', null, 8000);
+ERP.irPara('trocas');
+}).catch(e => { botaoOcupado(bs, false); toast(msgErro(e), 'erro'); });
+};
+}
+
+function formEditar(r) {
+const m = modal({ titulo: 'Editar substituição ' + r.id, icone: 'edit', tamanho: 'estreito', naoFecharFora: true, subtitulo: 'Para trocar as máquinas, exclua o registro e registre de novo.',
+corpo: '<div class="erp-form"><div class="erp-campo s3"><label for="ed-dt">Data da substituição</label><input id="ed-dt" type="date" value="' + esc(r.dataSubstituicao || '') + '"></div>' +
+'<div class="erp-campo s3"><label for="ed-sol">Solicitação</label><select id="ed-sol"><option value="">Nenhuma</option>' +
+(r.solicitacaoId && !D.solicitacoesAbertas.some(x => x.id === r.solicitacaoId) ? '<option value="' + esc(r.solicitacaoId) + '" selected>' + esc(r.solicitacaoId) + '</option>' : '') +
+D.solicitacoesAbertas.map(x => '<option value="' + esc(x.id) + '"' + (x.id === r.solicitacaoId ? ' selected' : '') + '>' + esc(x.id) + ' · Nº ' + esc(x.numero) + '</option>').join('') + '</select></div>' +
+'<div class="erp-campo s6"><label for="ed-obs">Observação</label><input id="ed-obs" maxlength="1000" value="' + esc(r.obs || '') + '"></div></div>',
+rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" id="ed-ok">' + ic('save') + 'Salvar</button></div>' });
+const b = $('#ed-ok', m.raiz);
+b.onclick = () => {
+botaoOcupado(b, true);
+api('trocas.salvar', { id: r.id, rev: r.rev, dataSubstituicao: $('#ed-dt', m.raiz).value, solicitacaoId: $('#ed-sol', m.raiz).value, obs: $('#ed-obs', m.raiz).value })
+.then(() => { m.fechar(); toast('Substituição atualizada.', 'ok'); ERP.irPara('trocas'); })
+.catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+};
+}
+})();
+</script>

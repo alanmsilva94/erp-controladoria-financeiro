@@ -1,0 +1,413 @@
+<!-- ui_js_maquinas: Parque de máquinas (lista por situação, ficha com histórico e cadeia de substituições, cadastro, alteração, baixa, e-mails das igrejas, exportação) e Inconsistências. -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, plural, semAcento, hojeIso, dataBr, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, pode, exportarXlsx, paginar } = ERP;
+  const STC = { 'Aguardando abertura': 'st-aguardando', 'Chamado aberto': 'st-aberto', 'Em andamento': 'st-andamento', 'Máquina enviada': 'st-enviada', 'Resolvido': 'st-resolvido', 'Cancelado': 'st-cancelado' };
+  const SIT = { ativa: ['ok', 'Ativa'], estoque: ['info', 'Em estoque'], substituida: ['neutro', 'Substituída'], baixada: ['bad', 'Baixada'] };
+  const ACAO = { migracao: 'Carga da planilha', cadastro: 'Cadastro', alteracao: 'Alteração', baixa: 'Baixa', exclusao: 'Exclusão', reativacao: 'Reativação', substituida: 'Substituída',
+    entrou_por_substituicao: 'Entrou por substituição', troca_pdv: 'Troca de PDV', troca_pdv_desfeita: 'Troca de PDV desfeita', substituicao_desfeita: 'Substituição desfeita', exclusao: 'Exclusão' };
+  let P = null;   // dados do parque
+  const F = { busca: '', sit: 'ativa', uf: '', regiao: '', municipio: '', tipo: '', modelo: '', situacao: '', email: '', ord: 'pdv', dir: 1, pag: 1, porPag: 50 };
+
+  function chipsAlerta(a, rot) {
+    return (a || []).map(t => '<span class="app-chip ' + (['sem_igreja', 'sem_pdv', 'igreja_inativa', 'igreja_fora_da_base'].indexOf(t) >= 0 ? 'warn' : 'bad') + '">' + esc((rot || (P && P.rotulos) || (I && I.rotulos) || {})[t] || t) + '</span>').join(' ');
+  }
+  const chipSit = s => '<span class="app-chip ' + (SIT[s] || SIT.ativa)[0] + '">' + (SIT[s] || SIT.ativa)[1] + '</span>';
+  const emUso = m => m.situacao === 'ativa' || m.situacao === 'estoque';
+  const pdvTxt = p => p == null || p === '' ? '—' : p;
+
+  /** "ESTADUAL" -> "Estadual"; "CASA DE ORAÇÃO" -> "Casa de Oração". */
+  function tipoTxt(t) { return String(t || '').toLowerCase().replace(/(^|\s)(\S)/g, (x, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do)\b/g, w => w.toLowerCase()); }
+  function buscaDe(m) { return semAcento([m.pdv, m.serie, m.igreja, m.tipoIgreja, m.municipio, m.igrejaId, m.responsavel, m.emails.join(' '), (m.pdvAnteriores || []).map(p => p.pdv).join(' ')].join(' ')); }
+
+  /* =============================== PARQUE =============================== */
+  ERP.registrar({
+    id: 'parque', titulo: 'Parque de máquinas', perm: 'parque.ver',
+    render: function (c) {
+      return api('maquinas.parque').then(d => {
+        P = d;
+        P.maquinas.forEach(m => { m._busca = buscaDe(m); });
+        const ms = P.maquinas, at = ms.filter(m => m.situacao === 'ativa'), uso = ms.filter(emUso);
+        const alocadas = at.filter(m => m.igreja).length, igs = new Set(at.filter(m => m.igreja).map(m => m.igrejaId)).size;
+        const comAl = uso.filter(m => m.alertas.length).length, fora = ms.length - uso.length;
+        const kpi = (cls, rot, i, v, sub, f) => '<div class="c3 app-kpi ' + cls + (f ? ' kpi-link' : '') + '"' + (f ? ' data-kf="' + f + '" role="button" tabindex="0" title="' + (f === 'alerta' ? 'Filtrar a lista por máquinas com pendência' : 'Mostrar todas as máquinas ativas (limpa os filtros)') + '"' : '') + '><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+        c.innerHTML = '<style>.kpi-link{cursor:pointer;transition:transform .12s}.kpi-link:hover{transform:translateY(-2px)}.kpi-link.on,.kpi-link:focus-visible{outline:2px solid var(--primary);outline-offset:1px}</style><div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('point_of_sale') + 'MÁQUINAS DE CARTÃO</div>' +
+          '<h1 style="margin-top:8px">Parque de máquinas</h1><p>Cadastro das máquinas no ERP. O Nº de série identifica a máquina; o PDV pode mudar. Máquinas substituídas e baixadas ficam no histórico e não contam como ativas.</p></div>' +
+          '<div class="row gap-2">' + (pode('parque.incluir') && P.schema >= 2 ? '<button class="app-btn primario" id="pq-novo">' + ic('add') + 'Nova máquina</button>' : '') +
+          '<button class="app-btn" id="pq-exp">' + ic('download') + 'Exportar filtradas (.xlsx)</button></div></div>' +
+          '<div class="g gap-4" id="pq-kpis">' + kpi('hero', 'Máquinas ativas', 'point_of_sale', milhar(at.length), (uso.length - at.length ? milhar(uso.length - at.length) + ' em estoque · ' : '') + 'atualizado em ' + esc(dataHoraBr(P.atualizadoEm)), 'ativas') +
+          kpi('', 'Alocadas', 'church', milhar(alocadas), 'em ' + milhar(igs) + ' igrejas') +
+          kpi(comAl ? 'an-kpi-bad' : '', 'Com pendência', 'report', milhar(comAl), '<a href="#inconsistencias" class="app-link" style="padding:0">ver inconsistências</a>', 'alerta') +
+          kpi('', 'Substituídas / baixadas', 'history', milhar(fora), 'histórico preservado') + '</div>' +
+          '<div class="app-panel" style="gap:12px"><div class="erp-filtros" id="pq-filtros"></div><div class="app-tablewrap"><table class="app-table compacta"><thead id="pq-cab"></thead><tbody id="pq-corpo"></tbody></table></div><div id="pq-pag"></div></div></div>';
+        filtros(); tabela();
+    $('#pq-kpis').onclick = e => {
+      if (e.target.closest('a')) return;
+      const c = e.target.closest('[data-kf]'); if (!c) return;
+      if (c.dataset.kf === 'alerta') F.situacao = F.situacao === 'alerta' ? '' : 'alerta';
+      else Object.assign(F, { busca: '', sit: 'ativa', uf: '', regiao: '', municipio: '', tipo: '', modelo: '', situacao: '', email: '' });
+      F.pag = 1; filtros(); tabela();
+    };
+    $('#pq-kpis').onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-kf]')) { e.preventDefault(); e.target.click(); } };
+    if ($('#pq-novo')) $('#pq-novo').onclick = () => formMaquina(null);
+        $('#pq-exp').onclick = () => {
+          const b = $('#pq-exp'); botaoOcupado(b, true, 'Gerando…');
+          exportarXlsx('Parque_de_Maquinas.xlsx', 'Parque', [['pdv', 'PDV', 8], ['serie', 'Nº de série', 16], ['modelo', 'Modelo', 10], [m => (SIT[m.situacao] || [])[1], 'Situação', 12],
+            [m => dataBr(m.dataAtivacao), 'Ativação', 11], [m => dataBr(m.dataSaida), 'Saída', 11], [m => m.substituidaPor ? m.substituidaPor.serie : '', 'Substituída por (série)', 16], ['motivoBaixa', 'Motivo da baixa', 30],
+            [m => (m.pdvAnteriores || []).map(p => p.pdv).join(', '), 'PDVs anteriores', 14],
+            ['igrejaId', 'Código TOTVS', 12], ['igreja', 'Igreja', 40], ['tipoIgreja', 'Tipo da igreja', 14],
+            ['regiao', 'Região'], ['uf', 'UF', 5], ['municipio', 'Município', 24], ['bairro', 'Bairro', 20], ['endereco', 'Endereço', 40], ['cep', 'CEP', 11], ['responsavel', 'Responsável', 30],
+            ['telefone', 'Telefone', 18], ['emails', 'E-mail(s)', 36], ['statusIgreja', 'Status igreja', 10], [m => m.alertas.map(a => P.rotulos[a]).join('; '), 'Pendências', 30], ['solicitacoesAbertas', 'Trocas abertas', 8], ['obs', 'Observação', 40]], filtradas())
+            .then(n => { botaoOcupado(b, false); toast(milhar(n) + ' máquinas exportadas.', 'ok'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+        };
+      });
+    }
+  });
+
+  function filtros() {
+    const ms = P.maquinas, uniq = (k, base) => Array.from(new Set((base || ms).map(m => m[k]).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b), 'pt-BR'));
+    const base = ms.filter(m => (!F.uf || m.uf === F.uf) && (!F.regiao || m.regiao === F.regiao));
+    const opt = (v, t, at) => '<option value="' + esc(v) + '"' + (String(at) === String(v) ? ' selected' : '') + '>' + esc(t) + '</option>';
+    const n = s => milhar(ms.filter(m => s === 'uso' ? emUso(m) : m.situacao === s).length);
+    const nAv = ['regiao', 'uf', 'municipio', 'tipo', 'modelo', 'situacao', 'email'].filter(k => F[k]).length;
+    $('#pq-filtros').innerHTML = '<div class="caixa-busca">' + ic('search') + '<input id="pq-busca" type="search" placeholder="PDV, série, igreja, código, município, e-mail" value="' + esc(F.busca) + '"></div>' +
+      '<select class="app-sel" data-f="sit">' + opt('ativa', 'Ativas (' + n('ativa') + ')', F.sit) + opt('estoque', 'Em estoque (' + n('estoque') + ')', F.sit) + opt('uso', 'Em uso (' + n('uso') + ')', F.sit) + opt('substituida', 'Substituídas (' + n('substituida') + ')', F.sit) + opt('baixada', 'Baixadas (' + n('baixada') + ')', F.sit) + opt('', 'Todas (' + milhar(ms.length) + ')', F.sit) + '</select>' +
+      '<button type="button" class="app-btn" id="pq-mais" title="Mostrar ou ocultar mais filtros" aria-expanded="' + (nAv > 0 || !!F.mais) + '">' + ic('tune', 16) + 'Filtros' + (nAv ? ' <span class="app-chip info">' + nAv + '</span>' : '') + '</button>' +
+      '<button type="button" class="app-btn" id="pq-limpar" title="Limpar todos os filtros">' + ic('close') + 'Limpar</button>' +
+      '<span class="erp-cont" id="pq-cont"></span>' +
+      '<div id="pq-avancado" style="flex-basis:100%;display:' + (nAv > 0 || F.mais ? 'flex' : 'none') + ';flex-wrap:wrap;gap:8px;align-items:center">' +
+      '<select class="app-sel" data-f="regiao">' + opt('', 'Todas as regiões', F.regiao) + uniq('regiao').map(v => opt(v, v, F.regiao)).join('') + '</select>' +
+      '<select class="app-sel" data-f="uf">' + opt('', 'Todas as UFs', F.uf) + uniq('uf', ms.filter(m => !F.regiao || m.regiao === F.regiao)).map(v => opt(v, v, F.uf)).join('') + '</select>' +
+      '<select class="app-sel" data-f="municipio">' + opt('', 'Todos os municípios', F.municipio) + uniq('municipio', base).map(v => opt(v, v, F.municipio)).join('') + '</select>' +
+      '<select class="app-sel" data-f="tipo">' + opt('', 'Todos os tipos', F.tipo) + uniq('tipoIgreja').map(v => opt(v, tipoTxt(v), F.tipo)).join('') + '</select>' +
+      '<select class="app-sel" data-f="modelo">' + opt('', 'Todos os modelos', F.modelo) + uniq('modelo').map(v => opt(v, v, F.modelo)).join('') + '</select>' +
+      '<select class="app-sel" data-f="situacao">' + opt('', 'Qualquer pendência', F.situacao) + opt('alerta', 'Com pendência', F.situacao) + opt('ok', 'Sem pendência', F.situacao) + opt('semigreja', 'Igreja a identificar', F.situacao) + opt('sempdv', 'PDV a identificar', F.situacao) + opt('inativa', 'Igreja inativa', F.situacao) + opt('troca', 'Com troca aberta', F.situacao) + '</select>' +
+      '<select class="app-sel" data-f="email">' + opt('', 'E-mail: todos', F.email) + opt('com', 'Com e-mail', F.email) + opt('sem', 'Sem e-mail', F.email) + '</select></div>' +
+      '<div id="pq-chips" style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px;align-items:center"></div>';
+    $('#pq-mais').onclick = () => { const a = $('#pq-avancado'), abrir = a.style.display === 'none'; a.style.display = abrir ? 'flex' : 'none'; F.mais = abrir; $('#pq-mais').setAttribute('aria-expanded', abrir); };
+    $('#pq-limpar').onclick = () => { Object.assign(F, { busca: '', sit: 'ativa', uf: '', regiao: '', municipio: '', tipo: '', modelo: '', situacao: '', email: '', pag: 1 }); filtros(); tabela(); };
+    $('#pq-busca').oninput = e => { F.busca = e.target.value; F.pag = 1; tabela(); };
+    $$('[data-f]', $('#pq-filtros')).forEach(s => s.onchange = () => {
+      F[s.dataset.f] = s.value; F.pag = 1;
+      if (s.dataset.f === 'regiao') { F.uf = ''; F.municipio = ''; } if (s.dataset.f === 'uf') F.municipio = '';
+      if (['regiao', 'uf'].indexOf(s.dataset.f) >= 0) filtros();
+      tabela();
+    });
+  }
+  function filtradas() {
+    const q = semAcento(F.busca.trim());
+    const l = P.maquinas.filter(m => {
+      if (F.sit === 'uso' ? !emUso(m) : (F.sit && m.situacao !== F.sit)) return false;
+      if (q && m._busca.indexOf(q) < 0) return false;
+      if (F.uf && m.uf !== F.uf) return false; if (F.regiao && m.regiao !== F.regiao) return false;
+      if (F.municipio && m.municipio !== F.municipio) return false; if (F.modelo && m.modelo !== F.modelo) return false;
+      if (F.tipo && m.tipoIgreja !== F.tipo) return false;
+      if (F.situacao === 'alerta' && !m.alertas.length) return false; if (F.situacao === 'ok' && m.alertas.length) return false;
+      if (F.situacao === 'inativa' && m.alertas.indexOf('igreja_inativa') < 0) return false;
+      if (F.situacao === 'semigreja' && m.alertas.indexOf('sem_igreja') < 0) return false;
+      if (F.situacao === 'sempdv' && m.alertas.indexOf('sem_pdv') < 0) return false;
+      if (F.situacao === 'troca' && !m.solicitacoesAbertas) return false;
+      if (F.email === 'com' && !m.emails.length) return false; if (F.email === 'sem' && (m.emails.length || !m.igreja)) return false;
+      return true;
+    });
+    const k = F.ord;
+    return l.sort((a, b) => { const x = a[k], y = b[k]; if (x == null || x === '') return 1; if (y == null || y === '') return -1;
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true })) * F.dir; });
+  }
+  function chipsPq() {
+    const el = $('#pq-chips'); if (!el) return;
+    const SR = { alerta: 'Com pendência', ok: 'Sem pendência', semigreja: 'Igreja a identificar', sempdv: 'PDV a identificar', inativa: 'Igreja inativa', troca: 'Com troca aberta' }, EM = { com: 'Com e-mail', sem: 'Sem e-mail' };
+    const it = [];
+    if (F.busca.trim()) it.push(['busca', 'Busca: ' + F.busca.trim()]);
+    [['regiao', 'Região'], ['uf', 'UF'], ['municipio', 'Município'], ['modelo', 'Modelo']].forEach(x => { if (F[x[0]]) it.push([x[0], x[1] + ': ' + F[x[0]]]); });
+    if (F.tipo) it.push(['tipo', 'Tipo: ' + tipoTxt(F.tipo)]);
+    if (F.situacao) it.push(['situacao', 'Pendência: ' + (SR[F.situacao] || F.situacao)]);
+    if (F.email) it.push(['email', EM[F.email] || F.email]);
+    el.innerHTML = it.length ? '<span class="muted" style="font-size:12px">Filtros ativos:</span>' + it.map(x => '<button type="button" class="app-chip info" data-rm="' + x[0] + '" title="Remover este filtro" style="cursor:pointer;border:0">' + esc(x[1]) + ' ' + ic('close', 12) + '</button>').join('') : '';
+    $$('#pq-chips [data-rm]').forEach(b => b.onclick = () => { const k = b.dataset.rm; F[k] = ''; if (k === 'regiao') { F.uf = ''; F.municipio = ''; } if (k === 'uf') F.municipio = ''; F.pag = 1; filtros(); tabela(); });
+    const nAv = ['regiao', 'uf', 'municipio', 'tipo', 'modelo', 'situacao', 'email'].filter(k => F[k]).length, mb = $('#pq-mais');
+    if (mb) mb.innerHTML = ic('tune', 16) + 'Filtros' + (nAv ? ' <span class="app-chip info">' + nAv + '</span>' : '');
+    $$('#pq-kpis [data-kf]').forEach(c => c.classList.toggle('on', c.dataset.kf === 'alerta' && F.situacao === 'alerta'));
+  }
+  function tabela() {
+    chipsPq();
+    const cols = [['pdv', 'PDV'], ['serie', 'Série / modelo'], ['igreja', 'Igreja'], ['tipoIgreja', 'Tipo'], ['municipio', 'Local'], ['responsavel', 'Responsável / contato'], ['emails', 'E-mail(s)'], [null, 'Situação / pendências'], [null, '']];
+    $('#pq-cab').innerHTML = '<tr>' + cols.map(c => '<th' + (c[0] ? ' data-ord="' + c[0] + '" style="cursor:pointer"' : '') + '>' + c[1] + (F.ord === c[0] ? (F.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+    $$('[data-ord]', $('#pq-cab')).forEach(th => th.onclick = () => { if (F.ord === th.dataset.ord) F.dir *= -1; else { F.ord = th.dataset.ord; F.dir = 1; } tabela(); });
+    const l = filtradas(), pg = paginar(l, F.pag, F.porPag), ed = pode('maquinas.editar');
+    $('#pq-cont').textContent = milhar(l.length) + ' de ' + milhar(P.maquinas.length);
+    $('#pq-corpo').innerHTML = pg.itens.length ? pg.itens.map(m => {
+      const sit = m.situacao === 'ativa' ? '' : chipSit(m.situacao) + '<div class="sub">' + (m.situacao === 'substituida' ? 'em ' + esc(dataBr(m.dataSaida)) + (m.substituidaPor ? ' por PDV ' + esc(pdvTxt(m.substituidaPor.pdv)) : '') :
+        m.situacao === 'baixada' ? esc(dataBr(m.dataSaida)) + ' · ' + esc(m.motivoBaixa) : '') + '</div>';
+      return '<tr' + (emUso(m) ? '' : ' style="opacity:.75"') + '><td class="mono"><b>' + esc(pdvTxt(m.pdv)) + '</b>' + ((m.pdvAnteriores || []).length ? '<div class="sub" title="PDVs anteriores">antes ' + m.pdvAnteriores.map(p => esc(p.pdv)).join(', ') + '</div>' : '') + '</td>' +
+      '<td class="mono">' + esc(m.serie || '—') + '<div class="sub">' + esc(m.modelo) + '</div></td>' +
+      '<td>' + (m.igreja ? esc(m.igreja) + '<div class="sub">TOTVS ' + esc(m.igrejaId) + (m.statusIgreja && m.statusIgreja !== 'Ativo' ? ' · <b style="color:var(--warn)">' + esc(m.statusIgreja) + '</b>' : '') + '</div>' : '<span class="muted">Igreja a identificar</span>') + '</td>' +
+      '<td>' + (m.tipoIgreja ? '<span class="app-chip neutro">' + esc(tipoTxt(m.tipoIgreja)) + '</span>' : '<span class="muted">—</span>') + '</td>' +
+      '<td>' + esc(m.municipio) + (m.uf ? '/' + esc(m.uf) : '') + '<div class="sub">' + esc(m.regiao) + '</div></td>' +
+      '<td>' + esc(m.responsavel) + '<div class="sub">' + esc(m.telefone) + '</div></td>' +
+      '<td style="max-width:240px;overflow-wrap:anywhere;font-size:12px">' + (m.emails.length ? m.emails.map(esc).join('<br>') : m.igreja && ed ? '<button class="app-link" data-email="' + m.id + '" style="padding:0">' + ic('add') + 'incluir</button>' : '<span class="muted">—</span>') + '</td>' +
+      '<td>' + sit + chipsAlerta(m.alertas) + (m.solicitacoesAbertas ? ' <span class="app-chip info">' + ic('swap_horiz') + 'troca aberta</span>' : '') + '</td>' +
+      '<td class="nowrap"><button type="button" class="app-btn" style="height:30px" data-ficha="' + m.id + '" title="Abrir a ficha da máquina, com histórico" aria-label="Abrir a ficha da máquina">' + ic('open_in_new', 16) + 'Ficha</button></td></tr>';
+    }).join('') : '<tr><td colspan="9"><div class="app-vazio">Nenhuma máquina com esses filtros.</div></td></tr>';
+    $('#pq-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#pq-pag')).forEach(b => b.onclick = () => { F.pag = Number(b.dataset.pag); tabela(); });
+    $('[data-porpag]', $('#pq-pag')).onchange = e => { F.porPag = Number(e.target.value); F.pag = 1; tabela(); };
+    $$('[data-ficha]', $('#pq-corpo')).forEach(b => b.onclick = () => ficha(b.dataset.ficha));
+    $$('[data-email]', $('#pq-corpo')).forEach(b => b.onclick = () => ficha(b.dataset.email, true));
+  }
+  function recarregar() { if ($('#pq-corpo')) ERP.irPara('parque'); else if ($('#bxl-corpo')) ERP.irPara('inconsistencias'); }
+
+  /* --------------------------- ficha da máquina --------------------------- */
+  function ficha(id, focoEmail) {
+    const md = modal({ titulo: 'Carregando…', icone: 'point_of_sale', tamanho: 'largo', corpo: '<div class="erp-carregando">' + ic('progress_activity').replace('material-symbols-outlined', 'material-symbols-outlined app-gira') + 'Carregando ficha…</div>' });
+    api('maquinas.ficha', { id: id }).then(d => {
+      const m = d.maquina, g = d.igreja, ed = pode('maquinas.editar') && g, uso = emUso(m);
+      const al = P ? (P.maquinas.find(x => x.id === id) || {}).alertas : [];
+      const linha = (r, v, cls) => '<div class="erp-campo ' + (cls || 's3') + '"><label>' + r + '</label><div style="font-size:13px">' + (v || '<span class="muted">—</span>') + '</div></div>';
+      md.raiz.querySelector('.m-cab h2').textContent = 'PDV ' + pdvTxt(m.pdv) + ' · ' + (m.serie || 'sem série');
+      const hist = (m.historico || []).slice().reverse();
+      md.raiz.querySelector('.m-corpo').innerHTML =
+        '<div class="row wrap gap-2">' + chipSit(m.situacao) + (al && al.length ? chipsAlerta(al, P && P.rotulos) : '') + '</div>' +
+        '<div class="erp-form"><div class="sec">Máquina</div>' + linha('Nº de série', '<span class="mono">' + esc(m.serie) + '</span>') + linha('PDV', esc(pdvTxt(m.pdv)) + ((m.pdvAnteriores || []).length ? ' <span class="muted">(antes: ' + m.pdvAnteriores.map(p => esc(p.pdv) + (p.ate ? ' até ' + esc(dataBr(p.ate)) : '')).join(', ') + ')</span>' : '')) +
+        linha('Modelo', esc(m.modelo)) + linha('Ativação', esc(dataBr(m.dataAtivacao))) +
+        (m.situacao === 'substituida' ? linha('Substituída em', esc(dataBr(m.dataSaida)) + (m.trocaId ? ' <span class="muted mono">' + esc(m.trocaId) + '</span>' : '')) : '') +
+        (m.situacao === 'baixada' ? linha('Baixada em', esc(dataBr(m.dataSaida))) + linha('Motivo da baixa', esc(m.motivoBaixa)) : '') +
+        (m.obs ? linha('Observação', esc(m.obs), 's6') : '') +
+        (d.cadeia.length ? '<div class="sec">Cadeia de substituições</div><div class="s6 row wrap gap-2" style="align-items:center">' + d.cadeia.map(x =>
+          '<span class="app-chip ' + (x.atual ? 'info' : 'neutro') + '" title="' + esc(x.serie) + '">PDV ' + esc(pdvTxt(x.pdv)) + ' · ' + esc((SIT[x.situacao] || [])[1]) + (x.dataSaida ? ' até ' + esc(dataBr(x.dataSaida)) : '') + '</span>').join(ic('arrow_forward', 16)) + '</div>' : '') +
+        '<div class="sec">Igreja (código TOTVS ' + esc(m.igrejaId == null ? '—' : m.igrejaId) + ')</div>' +
+        (g ? linha('Nome', esc(g.nome)) + linha('Tipo', esc(tipoTxt(g.tipo))) + linha('Status', esc(g.status)) + linha('Endereço', esc(g.endereco) + (g.bairro ? ' — ' + esc(g.bairro) : '')) +
+          linha('Município / UF', esc(g.municipio) + '/' + esc(g.uf) + ' · CEP ' + esc(g.cep)) + linha('Região', esc(g.regiao) + (g.subRegiao ? ' · ' + esc(g.subRegiao) : '')) +
+          linha('Responsável (1º dirigente)', esc(g.responsavel)) + linha('Telefone', esc(g.telefone || g.telefoneOriginal)) + linha('Resp. financeiro', esc(g.respFinanceiro)) +
+          '<div class="erp-campo s6"><label>E-mail(s) da igreja ' + (ed ? '<span class="muted">(separe vários com ;)</span>' : '') + '</label>' +
+          (ed ? '<div class="row gap-2"><input id="fx-email" style="flex:1" value="' + esc(d.emails.join('; ')) + '" placeholder="email@empresa.exemplo.com"><button class="app-btn primario" id="fx-salvar">' + ic('save') + 'Salvar e-mails</button></div>'
+            : '<div>' + esc(d.emails.join('; ') || '—') + '</div>') + '</div>'
+          : '<div class="erp-campo s6"><div class="erp-aviso">' + ic('warning') + '<span>' + (m.igrejaId == null ? 'Igreja a identificar: localize onde a máquina está e preencha o código TOTVS em Editar.' : 'O código ' + esc(m.igrejaId) + ' não existe na base de igrejas.') + '</span></div></div>') +
+        '<div class="sec">Solicitações de troca/manutenção</div><div class="s6">' + (d.solicitacoes.length ? '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Nº</th><th>Problema</th><th>Status</th><th>Protocolo</th></tr></thead><tbody>' +
+          d.solicitacoes.map(s => '<tr><td class="mono">' + esc(s.numero) + '<div class="sub">' + esc(s.serie) + '</div></td><td>' + esc(s.problema) + '</td><td><span class="st-chip ' + (STC[s.status] || '') + '"><i></i>' + esc(s.status) + '</span><div class="sub">' + esc(s.statusData) + '</div></td><td class="mono">' + esc(s.protocolo || '—') + '</td></tr>').join('') +
+          '</tbody></table></div>' : '<span class="muted">Nenhuma solicitação para esta máquina.</span>') + '</div>' +
+        '<div class="sec">Histórico</div><div class="s6">' + (hist.length ? '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Mudanças / motivo</th></tr></thead><tbody>' +
+          hist.map(h => '<tr><td class="nowrap">' + esc(dataHoraBr(h.em)) + '</td><td>' + esc(quem(h.por)) + '</td><td>' + esc(ACAO[h.acao] || h.acao) + (h.ref ? '<div class="sub mono">' + esc(h.ref) + '</div>' : '') + '</td>' +
+            '<td style="font-size:12px">' + (h.mudancas || []).map(x => '<div><b>' + esc(x.campo) + ':</b> <span class="muted">' + esc(x.de == null || x.de === '' ? '—' : x.de) + '</span> → ' + esc(x.para == null || x.para === '' ? '—' : x.para) +
+              (x.tipo === 'correcao' ? ' <span class="muted">(correção de cadastro)</span>' : x.tipo === 'transferencia' ? ' <span class="muted">(transferência' + (x.desde ? ' em ' + esc(dataBr(x.desde)) : '') + ')</span>' : '') + '</div>').join('') +
+            (h.motivo ? '<div class="muted">' + esc(h.motivo) + '</div>' : '') + '</td></tr>').join('') + '</tbody></table></div>' : '<span class="muted">Sem histórico.</span>') + '</div></div>';
+      const bt = (idb, icone, txt, cls) => '<button class="app-btn' + (cls ? ' ' + cls : '') + '" id="' + idb + '">' + ic(icone) + txt + '</button>';
+      md.raiz.querySelector('.erp-modal').insertAdjacentHTML('beforeend', '<div class="m-rod"><span class="muted" style="font-size:12px">' + esc(m.id) + ' · rev ' + esc(m.rev) + '</span><div class="dir">' +
+        (pode('parque.alterar') ? bt('fx-ed', 'edit', 'Editar') : '') +
+        (uso && pode('trocas.incluir') ? bt('fx-sub', 'sync_alt', 'Registrar substituição') : '') +
+        (uso && pode('parque.baixar') ? bt('fx-bx', 'block', 'Dar baixa', 'perigo') : '') +
+        (m.situacao === 'baixada' && pode('parque.baixar') ? bt('fx-re', 'restart_alt', 'Reativar') : '') +
+        (pode('parque.excluir') ? bt('fx-ex', 'delete', 'Excluir', 'perigo') : '') +
+        (uso && pode('solicitacoes.incluir') ? bt('fx-sol', 'swap_horiz', 'Nova solicitação de troca') : '') + '<button class="app-btn" data-fechar2>Fechar</button></div></div>');
+      md.raiz.querySelector('[data-fechar2]').onclick = md.fechar;
+      const on = (sel, fn) => { const b = $(sel, md.raiz); if (b) b.onclick = fn; };
+      on('#fx-sol', () => { ERP._novaSolicitacao = { serie: m.serie }; md.fechar(); ERP.irPara('solicitacoes'); });
+      on('#fx-sub', () => { ERP._novaSubstituicao = { maquinaAntigaId: m.id }; md.fechar(); ERP.irPara('trocas'); });
+      on('#fx-ed', () => { md.fechar(); formMaquina(m, d.modelos); });
+      on('#fx-bx', () => { md.fechar(); formBaixa(m); });
+      on('#fx-re', () => { md.fechar(); formReativar(m); });
+      on('#fx-ex', () => { md.fechar(); formExcluir(m); });
+      const bs = $('#fx-salvar', md.raiz);
+      if (bs) {
+        if (focoEmail) setTimeout(() => $('#fx-email', md.raiz).focus(), 50);
+        let rev = d.revEmails;
+        bs.onclick = () => {
+          botaoOcupado(bs, true);
+          api('contatos.salvar', { igrejaId: g.id, emails: $('#fx-email', md.raiz).value, rev: rev }).then(r => {
+            botaoOcupado(bs, false); rev = r.ativo === false ? 0 : r.rev;
+            if (P) P.maquinas.filter(x => x.igrejaId === g.id).forEach(x => { x.emails = r.ativo === false ? [] : r.emails; x.revEmails = rev; x._busca = buscaDe(x); });
+            if ($('#pq-corpo')) tabela();
+            const nm = P ? P.maquinas.filter(x => x.igrejaId === g.id && emUso(x)).length : 0;
+            toast('E-mails da igreja ' + g.id + ' salvos' + (nm ? ' (valem para ' + (nm === 1 ? 'a máquina dela' : 'as ' + nm + ' máquinas dela') + ')' : '') + '.', 'ok');
+          }).catch(e => { botaoOcupado(bs, false); toast(msgErro(e), 'erro'); });
+        };
+      }
+    }).catch(e => { md.fechar(); toast(msgErro(e), 'erro'); });
+  }
+  ERP.fichaMaquina = ficha;
+  ERP.formMaquina = (m, modelos, pre) => formMaquina(m, modelos, pre);
+
+  /** Envia; se o servidor pedir confirmação (PDV reutilizado, igreja inativa…), pergunta e reenvia com os tipos confirmados. */
+  function enviarComConfirmacao(acao, dados) {
+    return api(acao, dados).then(r => {
+      if (!r || !r.precisaConfirmar) return r;
+      return confirmar(r.avisos.map(a => esc(a.msg)).join('<br><br>'), { titulo: 'Confirme antes de salvar', icone: 'help', ok: 'Confirmar e salvar' }).then(sim => {
+        if (!sim) return null;
+        return enviarComConfirmacao(acao, Object.assign({}, dados, { confirmar: (dados.confirmar || []).concat(r.avisos.map(a => a.tipo)) }));
+      });
+    });
+  }
+  ERP.enviarComConfirmacao = enviarComConfirmacao;
+
+  /* --------------------------- cadastro / alteração --------------------------- */
+  /** pre (opcional, usado pela Coleta): { serie, pdv, igrejaId, motivo, obs, aoSalvar(r) } — valores sugeridos no lugar dos da ficha. */
+  function formMaquina(m, modelos, pre) {
+    modelos = modelos || (P && P.modelos) || [];
+    pre = pre || {};
+    const novo = !m;
+    const val = k => pre[k] != null ? pre[k] : m ? m[k] : '';
+    const campo = (idc, rot, val, ph, cls, tipo) => '<div class="erp-campo ' + (cls || 's2') + '"><label for="' + idc + '">' + rot + '</label><input id="' + idc + '"' + (tipo ? ' type="' + tipo + '"' : '') + ' value="' + esc(val == null ? '' : val) + '" placeholder="' + esc(ph || '') + '" autocomplete="off"></div>';
+    const md = modal({ titulo: novo ? 'Nova máquina' : 'Editar máquina ' + (m.serie || ''), icone: novo ? 'add' : 'edit', tamanho: 'largo', naoFecharFora: true,
+      subtitulo: novo ? 'Cadastre a máquina que chegou. O Nº de série identifica a máquina; o PDV e a igreja podem ficar para depois.' : 'Alterar série, PDV, igreja ou situação pede o motivo (fica no histórico).',
+      corpo: '<div class="erp-form"><div class="sec">Máquina</div>' + campo('mq-serie', 'Nº de série <span class="req">*</span>', val('serie'), 'ex.: AB1C00000000') +
+        campo('mq-pdv', 'PDV', val('pdv'), 'ex.: 1116 (vazio = a identificar)') +
+        '<div class="erp-campo s2"><label for="mq-mod">Modelo <span class="req">*</span></label><select id="mq-mod"><option value="">Escolha…</option>' + modelos.map(x => '<option' + (m && m.modelo === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select></div>' +
+        '<div class="sec">Igreja</div><div class="erp-campo s2"><label for="mq-ig">Código TOTVS</label><div class="row gap-2"><input id="mq-ig" inputmode="numeric" style="flex:1" value="' + esc(val('igrejaId') == null ? '' : val('igrejaId')) + '" placeholder="vazio = a identificar" autocomplete="off">' +
+        '<button class="btn-mini" id="mq-buscar" title="Buscar na base de igrejas">' + ic('search') + '</button></div></div><div class="erp-campo s4"><label>&nbsp;</label><div id="mq-igaviso" style="font-size:12px"></div></div>' +
+        (novo || m.igrejaId == null ? '' : '<div class="erp-campo s4" id="mq-mud-box" style="display:none"><label>Por que o código TOTVS mudou?</label>' +
+          '<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:4px 0"><input type="radio" name="mq-mud" value="transferencia" checked><span><b>Transferência</b>: a máquina foi para outra igreja. A receita até a data ao lado continua na igreja ' + esc(m.igrejaId) + '.</span></label>' +
+          '<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:4px 0"><input type="radio" name="mq-mud" value="correcao"><span><b>Correção de cadastro</b>: o código ' + esc(m.igrejaId) + ' estava errado. Toda a receita da máquina passa para o código novo.</span></label></div>' +
+          '<div class="erp-campo s2" id="mq-desde-box" style="display:none"><label for="mq-desde">Transferida em</label><input id="mq-desde" type="date" value="' + esc(hojeIso()) + '"></div>') +
+        '<div class="sec">Situação</div>' + campo('mq-dt', 'Data de ativação', m ? m.dataAtivacao || '' : hojeIso(), '', 's2', 'date') +
+        (novo || emUso(m) ? '<div class="erp-campo s2"><label for="mq-sit">Situação</label><select id="mq-sit"><option value="ativa"' + (m && m.situacao === 'ativa' ? ' selected' : '') + '>Ativa (instalada)</option><option value="estoque"' + (m && m.situacao === 'estoque' ? ' selected' : '') + '>Em estoque</option></select>' +
+          (novo ? '' : '<span class="dica">Para baixar, use Dar baixa; para trocar de máquina, Registrar substituição.</span>') + '</div>' : '') +
+        '<div class="erp-campo s6"><label for="mq-obs">Observação</label><textarea id="mq-obs" maxlength="2000">' + esc(val('obs') || '') + '</textarea></div>' +
+        (novo ? '' : '<div class="erp-campo s6"><label for="mq-mot">Motivo da alteração <span class="muted">(obrigatório se mudar série, PDV, igreja ou situação)</span></label><input id="mq-mot" placeholder="ex.: PDV informado pela Inter no e-mail de 29/10" value="' + esc(pre.motivo || '') + '"></div>') + '</div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" id="mq-salvar">' + ic('save') + 'Salvar</button></div>' });
+    const g = idc => $('#' + idc, md.raiz);
+    function buscarIgreja() {
+      const v = g('mq-ig').value.trim(); if (!v) { g('mq-igaviso').innerHTML = '<span class="muted">Sem igreja: a máquina fica com a pendência "Igreja a identificar".</span>'; return; }
+      g('mq-igaviso').textContent = 'Buscando…';
+      api('maquinas.igreja', { igrejaId: v }).then(r => {
+        const x = r.igreja;
+        g('mq-igaviso').innerHTML = '<b>' + esc(x.nome) + '</b> · ' + esc(x.municipio) + '/' + esc(x.uf) + ' · ' + esc(tipoTxt(x.tipo)) + (x.ativa === false ? ' · <b style="color:var(--warn)">' + esc(x.status) + '</b>' : '') +
+          '<div class="muted">' + plural(r.maquinasAtivas, 'máquina ativa', 'máquinas ativas') + ' nesta igreja</div>';
+      }).catch(e => { g('mq-igaviso').innerHTML = '<span style="color:var(--bad)">' + esc(msgErro(e)) + '</span>'; });
+    }
+    g('mq-buscar').onclick = buscarIgreja; g('mq-ig').onchange = buscarIgreja;
+    const mudTipo = () => { const x = md.raiz.querySelector('input[name="mq-mud"]:checked'); return x ? x.value : 'transferencia'; };
+    function mostrarMud() {   // só quando troca um código TOTVS por outro (vazio -> código é preenchimento, não transferência)
+      if (!g('mq-mud-box')) return;
+      const v = g('mq-ig').value.trim(), troca = v !== '' && v !== String(m.igrejaId);
+      g('mq-mud-box').style.display = troca ? '' : 'none';
+      g('mq-desde-box').style.display = troca && mudTipo() === 'transferencia' ? '' : 'none';
+    }
+    if (g('mq-mud-box')) {
+      g('mq-ig').addEventListener('input', mostrarMud);
+      md.raiz.querySelectorAll('input[name="mq-mud"]').forEach(x => x.onchange = mostrarMud);
+      mostrarMud();
+    }
+    if (val('igrejaId') != null && val('igrejaId') !== '') buscarIgreja();
+    const b = g('mq-salvar');
+    b.onclick = () => {
+      botaoOcupado(b, true);
+      const dados = { id: m ? m.id : '', rev: m ? m.rev : null, serie: g('mq-serie').value, pdv: g('mq-pdv').value, modelo: g('mq-mod').value, igrejaId: g('mq-ig').value,
+        dataAtivacao: g('mq-dt').value, obs: g('mq-obs').value, situacao: g('mq-sit') ? g('mq-sit').value : undefined, motivo: novo ? '' : g('mq-mot').value };
+      if (g('mq-mud-box') && g('mq-mud-box').style.display !== 'none') { dados.mudancaIgreja = mudTipo(); dados.dataTransferencia = g('mq-desde').value; }
+      enviarComConfirmacao('maquinas.salvar', dados).then(r => {
+        botaoOcupado(b, false); if (!r) return;
+        md.fechar(); toast(r.semMudanca ? 'Nada mudou.' : novo ? 'Máquina ' + r.registro.serie + ' cadastrada.' : 'Máquina ' + r.registro.serie + ' atualizada.', 'ok');
+        recarregar();
+        if (pre.aoSalvar) pre.aoSalvar(r);
+      }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+
+  function formBaixa(m) {
+    const md = modal({ titulo: 'Dar baixa na máquina ' + m.serie, subtitulo: 'Use quando a máquina saiu sem substituta (recolhida, perdida, devolvida, cancelada). Se outra máquina entrou no lugar, registre uma substituição.', icone: 'block', tamanho: 'estreito', naoFecharFora: true,
+      corpo: '<div class="erp-form"><div class="erp-campo s3"><label for="bx-dt">Data da baixa <span class="req">*</span></label><input id="bx-dt" type="date" value="' + hojeIso() + '"></div>' +
+        '<div class="erp-campo s6"><label for="bx-mot">Motivo <span class="req">*</span></label><textarea id="bx-mot" rows="3" placeholder="ex.: máquina perdida em incêndio (e-mail de 28/10)"></textarea></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn perigo" id="bx-ok">' + ic('block') + 'Dar baixa</button></div>' });
+    const b = $('#bx-ok', md.raiz);
+    b.onclick = () => {
+      botaoOcupado(b, true);
+      api('maquinas.baixar', { id: m.id, rev: m.rev, data: $('#bx-dt', md.raiz).value, motivo: $('#bx-mot', md.raiz).value })
+        .then(() => { md.fechar(); toast('Máquina ' + m.serie + ' baixada. Ela sai da contagem de ativas.', 'ok'); recarregar(); })
+        .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+  function formExcluir(m) {
+    const md = modal({ titulo: 'Excluir a máquina ' + m.serie, subtitulo: 'Use só para cadastro feito por engano. A máquina some do parque e das contagens. Se ela existiu e saiu de uso, prefira Dar baixa.', icone: 'delete', tamanho: 'estreito', naoFecharFora: true,
+      corpo: '<div class="erp-form"><div class="erp-campo s6"><label for="ex-mot">Motivo <span class="req">*</span></label><textarea id="ex-mot" rows="3" placeholder="ex.: cadastrada em duplicidade; série digitada errada"></textarea></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn perigo" id="ex-ok">' + ic('delete') + 'Excluir</button></div>' });
+    const b = $('#ex-ok', md.raiz);
+    b.onclick = () => {
+      botaoOcupado(b, true);
+      api('maquinas.excluir', { id: m.id, rev: m.rev, motivo: $('#ex-mot', md.raiz).value })
+        .then(() => { md.fechar(); toast('Máquina ' + m.serie + ' excluída do parque.', 'ok'); recarregar(); })
+        .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+  function formReativar(m) {
+    const md = modal({ titulo: 'Reativar máquina ' + m.serie, icone: 'restart_alt', tamanho: 'estreito', naoFecharFora: true,
+      corpo: '<div class="erp-form"><div class="erp-campo s3"><label for="re-sit">Volta como</label><select id="re-sit"><option value="ativa">Ativa</option><option value="estoque">Em estoque</option></select></div>' +
+        '<div class="erp-campo s6"><label for="re-mot">Motivo <span class="req">*</span></label><textarea id="re-mot" rows="3"></textarea></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" id="re-ok">' + ic('restart_alt') + 'Reativar</button></div>' });
+    const b = $('#re-ok', md.raiz);
+    b.onclick = () => {
+      botaoOcupado(b, true);
+      api('maquinas.reativar', { id: m.id, rev: m.rev, situacao: $('#re-sit', md.raiz).value, motivo: $('#re-mot', md.raiz).value })
+        .then(() => { md.fechar(); toast('Máquina ' + m.serie + ' reativada.', 'ok'); recarregar(); })
+        .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+
+  /* =============================== INCONSISTÊNCIAS =============================== */
+  const FI = { tipo: '', busca: '', pag: 1, porPag: 50, visao: 'pend' };   // visao: 'pend' (pendências) | 'baixadas'
+  let I = null;
+  ERP.registrar({
+    id: 'inconsistencias', titulo: 'Inconsistências', perm: 'inconsistencias.ver',
+    render: function (c) {
+      const temBx = pode('parque.ver') && typeof ERP.secaoBaixadas === 'function';
+      if (!temBx) FI.visao = 'pend';
+      return api('maquinas.inconsistencias').then(d => {
+        I = d;
+        const vis = (v, i, t) => '<button type="button" class="app-tab" role="tab" data-visao="' + v + '" aria-selected="' + (FI.visao === v) + '">' + ic(i) + '<span>' + t + '</span></button>';
+        c.innerHTML = '<div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('report') + 'MÁQUINAS DE CARTÃO</div>' +
+          '<h1 style="margin-top:8px">Inconsistências</h1><p>Pendências das máquinas em uso (ativas e em estoque) e das solicitações. As máquinas substituídas e baixadas ficam em uma lista à parte' + (temBx ? ' (botão Máquinas fora de uso, abaixo)' : '') + '.</p></div>' +
+          '<button class="app-btn" id="in-exp"' + (FI.visao === 'pend' ? '' : ' hidden') + '>' + ic('download') + 'Exportar (.xlsx)</button></div>' +
+          (temBx ? '<div class="app-tabs" style="margin-bottom:0"><div class="abas" role="tablist">' + vis('pend', 'report', 'Pendências') + vis('baixadas', 'history', 'Máquinas fora de uso') + '</div></div>' : '') +
+          '<div id="in-bx" class="app-page"' + (FI.visao === 'baixadas' ? '' : ' hidden') + '></div>' +
+          '<div id="in-pend" class="app-page"' + (FI.visao === 'pend' ? '' : ' hidden') + '>' +
+          '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('lightbulb') + '</div><div><div class="tt">Como corrigir</div>' +
+          '<p>Máquinas: abra a ficha (botão ao lado) e use <b>Editar</b> para preencher igreja ou PDV a identificar, ou registre a substituição / baixa. Igrejas: a base vem do Gestão de Dados (Configurações › Base de igrejas). Solicitações: abra a solicitação e ajuste os campos.</p></div></div></div>' +
+          '<div id="in-chips" class="row wrap gap-2"></div>' +
+          '<div class="app-panel" style="gap:12px"><div class="erp-filtros"><div class="caixa-busca">' + ic('search') + '<input id="in-busca" type="search" placeholder="PDV, série, igreja, município"></div><span class="erp-cont" id="in-cont"></span></div>' +
+          '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Tipo</th><th>Origem</th><th>PDV / série</th><th>Igreja / local</th><th>Detalhe</th><th></th></tr></thead><tbody id="in-corpo"></tbody></table></div><div id="in-pag"></div></div></div></div>';
+        let bxCarregada = false;
+        const mostrarBx = () => {
+          if (bxCarregada) return; bxCarregada = true;
+          const alvo = $('#in-bx');
+          Promise.resolve(ERP.secaoBaixadas(alvo)).catch(e => { bxCarregada = false;
+            alvo.innerHTML = '<div class="app-callout bad"><div class="row gap-3"><div class="ic">' + ic('error') + '</div><div><div class="tt">Não foi possível carregar as máquinas fora de uso</div><p>' + esc(msgErro(e)) + '</p></div></div></div>'; });
+        };
+        $$('[data-visao]', c).forEach(b => b.onclick = () => {
+          FI.visao = b.dataset.visao;
+          $$('[data-visao]', c).forEach(x => x.setAttribute('aria-selected', x.dataset.visao === FI.visao));
+          $('#in-pend').hidden = FI.visao !== 'pend'; $('#in-bx').hidden = FI.visao !== 'baixadas'; $('#in-exp').hidden = FI.visao !== 'pend';
+          if (FI.visao === 'baixadas') mostrarBx();
+        });
+        if (FI.visao === 'baixadas') mostrarBx();
+        $('#in-busca').oninput = e => { FI.busca = e.target.value; FI.pag = 1; lista(); };
+        $('#in-exp').onclick = () => exportarXlsx('Inconsistencias.xlsx', 'Inconsistências', [['rotulo', 'Tipo', 30], [x => x.origem === 'maquina' ? 'Máquina' : 'Solicitação', 'Origem', 12], ['ref', 'Referência', 14],
+          ['pdv', 'PDV / Nº', 8], ['serie', 'Série', 16], ['modelo', 'Modelo', 10], ['igrejaId', 'Código TOTVS', 12], ['igreja', 'Igreja', 36], ['municipio', 'Município', 22], ['uf', 'UF', 5], ['detalhe', 'Detalhe', 50]], filtradasI())
+          .then(n => toast(n + ' linhas exportadas.', 'ok')).catch(e => toast(msgErro(e), 'erro'));
+        lista();
+      });
+    }
+  });
+  function filtradasI() {
+    const q = semAcento(FI.busca.trim());
+    return I.itens.filter(x => (!FI.tipo || x.tipo === FI.tipo) && (!q || semAcento([x.pdv, x.serie, x.igreja, x.municipio, x.ref, x.detalhe].join(' ')).indexOf(q) >= 0));
+  }
+  function lista() {
+    const cont = {}; I.itens.forEach(x => { cont[x.tipo] = (cont[x.tipo] || 0) + 1; });
+    $('#in-chips').innerHTML = '<button class="app-chip ' + (FI.tipo ? 'neutro' : 'info') + '" data-t="" style="border:0;cursor:pointer">Todas: ' + I.itens.length + '</button>' +
+      Object.keys(cont).sort((a, b) => cont[b] - cont[a]).map(t => '<button class="app-chip ' + (FI.tipo === t ? 'info' : (I.itens.find(x => x.tipo === t).gravidade)) + '" data-t="' + t + '" style="border:0;cursor:pointer">' + esc(I.rotulos[t]) + ': ' + cont[t] + '</button>').join('');
+    $$('[data-t]', $('#in-chips')).forEach(b => b.onclick = () => { FI.tipo = b.dataset.t; FI.pag = 1; lista(); });
+    const l = filtradasI(), pg = paginar(l, FI.pag, FI.porPag);
+    $('#in-cont').textContent = milhar(l.length) + ' de ' + milhar(I.itens.length);
+    ERP.setContador('inconsistencias', I.itens.filter(x => x.gravidade === 'bad').length);
+    $('#in-corpo').innerHTML = pg.itens.length ? pg.itens.map(x => '<tr><td><span class="app-chip ' + x.gravidade + '">' + esc(x.rotulo) + '</span></td>' +
+      '<td>' + (x.origem === 'maquina' ? 'Máquina' : 'Solicitação') + '<div class="sub mono">' + esc(x.ref) + '</div></td>' +
+      '<td class="mono">' + esc(x.pdv == null ? '—' : x.pdv) + '<div class="sub">' + esc(x.serie) + '</div></td>' +
+      '<td>' + esc(x.igreja || '—') + '<div class="sub">' + esc(x.municipio) + (x.uf ? '/' + esc(x.uf) : '') + '</div></td><td style="max-width:320px">' + esc(x.detalhe) + '</td>' +
+      '<td>' + (x.origem === 'maquina' ? '<button class="btn-mini" data-fx="' + esc(x.ref) + '" title="Ficha">' + ic('open_in_new') + '</button>' : '<a class="btn-mini" href="#solicitacoes" title="Solicitações">' + ic('open_in_new') + '</a>') + '</td></tr>').join('')
+      : '<tr><td colspan="6"><div class="app-vazio">' + ic('verified') + ' Nenhuma inconsistência com esse filtro.</div></td></tr>';
+    $('#in-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#in-pag')).forEach(b => b.onclick = () => { FI.pag = Number(b.dataset.pag); lista(); });
+    $('[data-porpag]', $('#in-pag')).onchange = e => { FI.porPag = Number(e.target.value); FI.pag = 1; lista(); };
+    $$('[data-fx]', $('#in-corpo')).forEach(b => b.onclick = () => ficha(b.dataset.fx));
+  }
+})();
+</script>

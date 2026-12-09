@@ -1,0 +1,207 @@
+<!-- ui_js_config: Configurações — Usuários e permissões. Página só do Administrador (acesso total): para os outros ela nem aparece no menu.
+     v1.4.0: sem "perfis". Escolhe-se um e-mail na lista e marca-se direto, para ele, as páginas (Visualizar) e as operações (Criar, Ler, Atualizar, Excluir). -->
+<script>
+(function () {
+  const { $, $$, esc, ic, plural, dataHoraBr, quem, api, msgErro, toast, confirmar, botaoOcupado } = ERP;
+
+  /* =============================== USUÁRIOS E PERMISSÕES =============================== */
+  let U = null;          // { usuarios, paginas, operacoes, euMesmo } vindos do servidor
+  let SEL = null;        // e-mail selecionado, ou '+' quando é um usuário novo
+  let R = null;          // rascunho do usuário em edição
+  let SUJO = false;      // há alteração não salva no rascunho?
+  let FILTRO = '';
+  const OPS_GRAVAR = ['criar', 'atualizar', 'excluir'];
+  /** A página tem a operação? (ex.: a Coleta de máquinas só tem Visualizar/Ler; as outras mostram "—"). Servidor antigo sem 'ops' = todas. */
+  const temOp = (p, op) => op === 'ver' || op === 'ler' || !p.ops || p.ops.indexOf(op) >= 0;
+
+  ERP.registrar({
+    id: 'usuarios', titulo: 'Usuários e permissões', admin: true,
+    render: function (c) {
+      return Promise.all([api('usuarios.listar'), api('solicitacoes.emailSuporte')]).then(r => {
+        U = r[0]; DEST = r[1].destinatarios.map(x => ({ nome: x.nome || '', email: x.email }));
+        SEL = null; R = null; SUJO = false; FILTRO = '';
+        c.innerHTML = '<div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('settings') + 'CONFIGURAÇÕES</div>' +
+          '<h1 style="margin-top:8px">Usuários e permissões</h1><p>Escolha um e-mail e marque as páginas que ele acessa e o que pode fazer em cada uma. Use <b>Novo usuário</b> para incluir; clique em um e-mail para alterar ou excluir. Só contas ' + esc('@empresa.exemplo.com') + '.</p></div>' +
+          '<button class="app-btn primario" id="us-novo">' + ic('person_add') + 'Novo usuário</button></div>' +
+          '<div class="ac-layout">' +
+          '<div class="app-panel" style="gap:12px"><div class="cab"><div><div class="t">E-mails cadastrados</div><div class="s" id="us-cont"></div></div></div>' +
+          '<input class="ac-busca" id="us-busca" type="search" placeholder="Buscar por e-mail ou nome" aria-label="Buscar usuário">' +
+          '<div class="ac-lista" id="us-lista" role="listbox" aria-label="Usuários"></div></div>' +
+          '<div class="app-panel" id="us-editor"></div>' +
+          '</div>' +
+          '<div class="app-panel"><div class="cab"><div><div class="t">E-mail ao suporte (Solicitações de Troca)</div><div class="s">Destinatários que já vêm preenchidos no botão E-mail das solicitações. Ficam salvos no Drive e valem para todos.</div></div>' +
+          '<button class="app-btn" id="dst-add">' + ic('add') + 'Adicionar destinatário</button></div><div class="col gap-2" id="dst-lista"></div>' +
+          '<div class="row end"><button class="app-btn primario" id="dst-salvar">' + ic('save') + 'Salvar destinatários</button></div></div>' +
+          '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('info') + '</div><div><div class="tt">Como funciona o acesso</div>' +
+          '<p>1) A implantação do Apps Script decide quem consegue abrir o link (a organização empresa.exemplo.com). 2) Esta lista decide quem entra no ERP: quem não estiver aqui, ou estiver desativado, vê "Acesso não liberado". ' +
+          '3) <b>Visualizar</b> libera a página no menu; página desmarcada some do menu da pessoa e o servidor recusa qualquer operação nela. 4) <b>Criar, Atualizar e Excluir</b> liberam os botões e as gravações correspondentes dentro da página. ' +
+          '5) Só quem está marcado como <b>Administrador</b> vê as Configurações.</p></div></div></div></div>';
+        $('#us-novo').onclick = () => selecionar('+');
+        $('#us-busca').oninput = e => { FILTRO = e.target.value; desenharLista(); };
+        $('#dst-add').onclick = () => { lerDest(); DEST.push({ nome: '', email: '' }); desenharDest(); };
+        $('#dst-salvar').onclick = salvarDest;
+        desenharLista(); desenharEditor(); desenharDest();
+      });
+    }
+  });
+
+  /* ---- lista de e-mails ---- */
+  const nomePagina = id => (U.paginas.find(p => p.id === id) || { nome: id }).nome;
+  function chipsUsuario(u) {
+    let h = '';
+    if (u.email === U.euMesmo) h += '<span class="app-chip info">você</span>';
+    if (u.ativo === false) h += '<span class="app-chip bad">desativado</span>';
+    if (u.admin) h += '<span class="app-chip warn">Administrador</span>';
+    else {
+      const pgs = U.paginas.filter(p => (u.acessos[p.id] || []).indexOf('ver') >= 0);
+      h += pgs.map(p => '<span class="app-chip neutro">' + esc(p.nome) + '</span>').join('') || '<span class="app-chip neutro">nenhuma página</span>';
+    }
+    if (u.formatoAntigo) h += '<span class="app-chip warn" title="Ainda vale pelo perfil antigo. Abra e salve para passar ao formato novo.">perfil antigo</span>';
+    return h;
+  }
+  function desenharLista() {
+    const f = ERP.semAcento(FILTRO.trim());
+    const lista = U.usuarios.filter(u => !f || ERP.semAcento(u.email + ' ' + u.nome).indexOf(f) >= 0);
+    $('#us-cont').textContent = plural(U.usuarios.filter(u => u.ativo !== false).length, 'ativo', 'ativos') + ' · ' + plural(U.usuarios.length, 'cadastrado', 'cadastrados');
+    $('#us-lista').innerHTML = lista.map(u => '<button type="button" role="option" class="ac-user' + (u.ativo === false ? ' inativo' : '') + '" data-us="' + esc(u.email) + '" aria-selected="' + (u.email === SEL) + '">' +
+      '<span class="em">' + esc(u.email) + '</span>' + (u.nome ? '<span class="nm">' + esc(u.nome) + '</span>' : '') + '<span class="chips">' + chipsUsuario(u) + '</span></button>').join('') ||
+      '<div class="muted" style="padding:8px 12px;font-size:13px">Nenhum e-mail encontrado.</div>';
+    $$('#us-lista [data-us]').forEach(b => b.onclick = () => selecionar(b.dataset.us));
+  }
+  function selecionar(email) {
+    if (email === SEL) return;
+    const ir = () => {
+      SEL = email; SUJO = false;
+      if (email === '+') R = { novo: true, email: '', nome: '', ativo: true, admin: false, rev: 0, acessos: {} };
+      else { const u = U.usuarios.find(x => x.email === email); R = { novo: false, email: u.email, nome: u.nome, ativo: u.ativo !== false, admin: !!u.admin, rev: u.rev, acessos: JSON.parse(JSON.stringify(u.acessos || {})) }; }
+      U.paginas.forEach(p => { if (!R.acessos[p.id]) R.acessos[p.id] = []; });
+      desenharLista(); desenharEditor();
+    };
+    if (!SUJO) return ir();
+    confirmar('Há alterações não salvas em <b>' + esc(R.email || 'novo usuário') + '</b>. Descartar?', { titulo: 'Descartar alterações', ok: 'Descartar', perigo: true }).then(s => { if (s) ir(); });
+  }
+
+  /* ---- editor do e-mail selecionado ---- */
+  function desenharEditor() {
+    const ed = $('#us-editor');
+    if (!R) {
+      ed.innerHTML = '<div class="col gap-2" style="align-items:center;text-align:center;padding:48px 16px;color:var(--on-variant)">' + ic('manage_accounts', 40) +
+        '<div style="font-size:15px;font-weight:600;color:var(--on-surface)">Selecione um e-mail</div><div style="font-size:13px;max-width:380px">Clique em um e-mail da lista para ver e alterar as páginas e operações liberadas para ele, ou use <b>Novo usuário</b>.</div></div>';
+      return;
+    }
+    const original = R.novo ? null : U.usuarios.find(x => x.email === R.email);
+    const euMesmo = !R.novo && R.email === U.euMesmo;
+    ed.innerHTML =
+      '<div class="cab"><div><div class="t">' + (R.novo ? 'Novo usuário' : esc(R.email)) + '</div>' +
+      '<div class="s">' + (R.novo ? 'A pessoa entra com a conta Google da organização.' : 'Última alteração: ' + esc(dataHoraBr(original.atualizadoEm) || '—') + ' · ' + esc(quem(original.atualizadoPor))) + '</div></div>' +
+      '<span class="app-chip warn" id="ed-sujo" hidden>alterações não salvas</span></div>' +
+      (original && original.formatoAntigo ? '<div class="app-callout"><div class="row gap-3 top"><div class="ic">' + ic('history') + '</div><div><div class="tt">Este e-mail ainda usa um perfil antigo' +
+        (original.perfisAntigos.length ? ' (' + esc(original.perfisAntigos.join(', ')) + ')' : '') + '</div><p>As marcações abaixo são a tradução mais próxima do que ele pode fazer hoje. Confira e clique em Salvar: a partir daí vale exatamente o que estiver marcado.</p></div></div></div>' : '') +
+      '<div class="erp-form">' +
+      (R.novo ? '<div class="erp-campo s3"><label>E-mail <span class="req">*</span></label><input id="ed-email" value="' + esc(R.email) + '" placeholder="nome@empresa.exemplo.com" autocomplete="off"></div>' : '') +
+      '<div class="erp-campo ' + (R.novo ? 's3' : 's6') + '"><label>Nome</label><input id="ed-nome" value="' + esc(R.nome) + '"></div></div>' +
+      '<div class="col gap-3">' +
+      (R.novo ? '' : '<label class="ac-chk"><input type="checkbox" id="ed-ativo"' + (euMesmo ? ' disabled' : '') + '><span><b>Usuário ativo</b><small>Desmarcado, a pessoa não entra mais no ERP (vê "Acesso não liberado").</small></span></label>') +
+      '<label class="ac-chk"><input type="checkbox" id="ed-admin"' + (euMesmo ? ' disabled' : '') + '><span><b>Administrador</b><small>Acesso total a todas as páginas e operações, e o único que vê as Configurações.' +
+      (euMesmo ? ' Você não pode tirar o seu próprio acesso de Administrador.' : '') + '</small></span></label></div>' +
+      '<div><div class="t" style="font-size:15px">Páginas e operações</div><div class="s">Marque <b>Visualizar</b> nas páginas que este e-mail acessa. Depois, em cada página liberada, marque o que ele pode fazer.</div></div>' +
+      '<div class="app-tablewrap"><table class="app-table ac-matriz"><thead><tr><th>Página</th><th class="c ver">Visualizar</th>' +
+      U.operacoes.map(o => '<th class="c">' + esc(o[1]) + '</th>').join('') + '</tr></thead><tbody>' +
+      U.paginas.map(p => '<tr data-linha="' + p.id + '"><td class="pg"><b>' + esc(p.nome) + '</b><span>' + esc(p.grupo) + '</span></td>' +
+        '<td class="c ver"><input type="checkbox" data-pg="' + p.id + '" data-op="ver" title="' + esc(p.dicas.ver) + '" aria-label="Visualizar ' + esc(p.nome) + '"></td>' +
+        U.operacoes.map(o => !temOp(p, o[0]) ? '<td class="c"><span class="muted" title="Esta página não tem esta operação">—</span></td>' : '<td class="c"><input type="checkbox" data-pg="' + p.id + '" data-op="' + o[0] + '" title="' + esc(o[0] === 'ler' ? 'Ler os registros da página (acompanha Visualizar)' : p.dicas[o[0]]) + '" aria-label="' + esc(o[1] + ' em ' + p.nome) + '"></td>').join('') + '</tr>').join('') +
+      '</tbody></table></div>' +
+      '<div><div class="t" style="font-size:15px">Resumo do acesso</div><div class="s">É isto que vai valer para este e-mail depois de salvar.</div></div><div class="ac-resumo" id="ed-resumo"></div>' +
+      '<div class="row between wrap gap-2"><div>' + (R.novo || euMesmo ? '' : '<button class="app-btn perigo" id="ed-excluir">' + ic('delete') + 'Excluir usuário</button>') + '</div>' +
+      '<div class="row gap-2">' + (R.novo ? '<button class="app-btn" id="ed-cancelar">Cancelar</button>' : '<button class="app-btn" id="ed-desfazer">' + ic('undo') + 'Desfazer alterações</button>') +
+      '<button class="app-btn primario" id="ed-salvar">' + ic('save') + (R.novo ? 'Incluir usuário' : 'Salvar alterações') + '</button></div></div>';
+
+    const mudou = () => { SUJO = true; sincronizar(); };
+    if (R.novo) { $('#ed-email').oninput = e => { R.email = e.target.value.trim(); SUJO = true; $('#ed-sujo').hidden = false; }; $('#ed-cancelar').onclick = () => { SEL = null; R = null; SUJO = false; desenharLista(); desenharEditor(); }; }
+    else { $('#ed-ativo').onchange = e => { R.ativo = e.target.checked; mudou(); }; $('#ed-desfazer').onclick = () => { const e = SEL; SEL = null; SUJO = false; selecionar(e); }; }
+    $('#ed-nome').oninput = e => { R.nome = e.target.value; SUJO = true; $('#ed-sujo').hidden = false; };
+    $('#ed-admin').onchange = e => { R.admin = e.target.checked; mudou(); };
+    $$('#us-editor [data-pg]').forEach(x => x.onchange = () => {
+      const pg = x.dataset.pg, op = x.dataset.op; let ops = R.acessos[pg] || [];
+      if (op === 'ver' || op === 'ler') ops = x.checked ? (ops.indexOf('ver') >= 0 ? ops : ['ver'].concat(ops)) : [];   // sem Visualizar a página perde tudo
+      else ops = x.checked ? ops.concat(op) : ops.filter(o => o !== op);
+      R.acessos[pg] = ops; mudou();
+    });
+    $('#ed-salvar').onclick = salvar;
+    if ($('#ed-excluir')) $('#ed-excluir').onclick = excluir;
+    sincronizar();
+  }
+
+  function excluir() {
+    const email = R.email, rev = R.rev, b = $('#ed-excluir');
+    confirmar('Excluir <b>' + esc(email) + '</b>? Ele perde o acesso ao ERP na hora e sai desta lista. Não dá para desfazer (para bloquear só por um tempo, desmarque "Usuário ativo").',
+      { titulo: 'Excluir usuário', icone: 'delete', ok: 'Excluir', perigo: true }).then(sim => {
+      if (!sim) return;
+      botaoOcupado(b, true, 'Excluindo…');
+      api('usuarios.excluir', { email: email, rev: rev }).then(() => {
+        U.usuarios = U.usuarios.filter(x => x.email !== email);
+        SEL = null; R = null; SUJO = false; desenharLista(); desenharEditor();
+        toast('Usuário ' + email + ' excluído.', 'ok');
+      }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    });
+  }
+
+  /** Deixa as caixas e o resumo iguais ao rascunho (R). */
+  function sincronizar() {
+    $('#ed-sujo').hidden = !SUJO;
+    if (!R.novo) $('#ed-ativo').checked = R.ativo;
+    $('#ed-admin').checked = R.admin;
+    U.paginas.forEach(p => {
+      const ops = R.acessos[p.id] || [], ver = R.admin || ops.indexOf('ver') >= 0;
+      $('#us-editor [data-linha="' + p.id + '"]').classList.toggle('off', !ver);
+      $$('#us-editor [data-pg="' + p.id + '"]').forEach(x => {
+        const op = x.dataset.op;
+        x.checked = R.admin || (op === 'ver' || op === 'ler' ? ver : ver && ops.indexOf(op) >= 0);
+        x.disabled = R.admin || (OPS_GRAVAR.indexOf(op) >= 0 && !ver);
+      });
+    });
+    const rot = { criar: 'Criar', atualizar: 'Atualizar', excluir: 'Excluir' };
+    let h = '';
+    if (!R.novo && !R.ativo) h += '<div class="l nao">' + ic('block') + '<span><b>Usuário desativado:</b> não entra no ERP, mesmo com páginas marcadas.</span></div>';
+    if (R.admin) h += '<div class="l sim">' + ic('verified_user') + '<span><b>Administrador:</b> todas as páginas, todas as operações e as Configurações.</span></div>';
+    else h += U.paginas.map(p => {
+      const ops = R.acessos[p.id] || [];
+      if (ops.indexOf('ver') < 0) return '<div class="l nao">' + ic('cancel') + '<span><b>' + esc(p.nome) + ':</b> sem acesso (não aparece no menu).</span></div>';
+      const daPg = OPS_GRAVAR.filter(o => temOp(p, o));
+      const pode = daPg.filter(o => ops.indexOf(o) >= 0).map(o => rot[o]), nao = daPg.filter(o => ops.indexOf(o) < 0).map(o => rot[o]);
+      return '<div class="l sim">' + ic('check_circle') + '<span><b>' + esc(p.nome) + ':</b> Visualizar e Ler' + (pode.length ? ', ' + esc(pode.join(', ')) : '') + '.' +
+        (nao.length ? ' <span class="muted">Não pode: ' + esc(nao.join(', ')) + '.</span>' : '') + '</span></div>';
+    }).join('');
+    $('#ed-resumo').innerHTML = h;
+  }
+
+  function salvar() {
+    const b = $('#ed-salvar');
+    botaoOcupado(b, true);
+    api('usuarios.salvar', { novo: R.novo, email: R.email, nome: (R.nome || '').trim(), ativo: R.novo ? true : R.ativo, admin: R.admin, acessos: R.acessos, rev: R.rev }).then(r => {
+      const i = U.usuarios.findIndex(x => x.email === r.email); if (i >= 0) U.usuarios[i] = r; else U.usuarios.push(r);
+      U.usuarios.sort((a, c) => String(a.email).localeCompare(String(c.email)));
+      SEL = null; SUJO = false; selecionar(r.email);
+      toast('Permissões de ' + r.email + ' salvas. O servidor já aplica; o menu da pessoa muda quando ela recarregar a página.', 'ok', null, 6000);
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+
+  /* ---- destinatários do e-mail ao suporte ---- */
+  let DEST = [];
+  function lerDest() { DEST = $$('#dst-lista [data-d]').map(l => ({ nome: l.querySelector('[name=nome]').value.trim(), email: l.querySelector('[name=email]').value.trim() })); }
+  function desenharDest() {
+    $('#dst-lista').innerHTML = DEST.map((d, i) => '<div class="erp-form" data-d="' + i + '"><div class="erp-campo s2"><label>Nome</label><input name="nome" placeholder="Ex.: BKO Parcerias" value="' + esc(d.nome) + '"></div>' +
+      '<div class="erp-campo s3"><label>E-mail <span class="req">*</span></label><input name="email" type="email" placeholder="email@empresa.com" value="' + esc(d.email) + '"></div>' +
+      '<div class="erp-campo s1" style="justify-content:flex-end"><button class="btn-mini" data-rm="' + i + '" title="Remover" style="color:var(--bad)">' + ic('delete') + '</button></div></div>').join('') ||
+      '<div class="muted">Nenhum destinatário. Adicione pelo menos um.</div>';
+    $$('#dst-lista [data-rm]').forEach(b => b.onclick = () => { lerDest(); DEST.splice(Number(b.dataset.rm), 1); desenharDest(); });
+  }
+  function salvarDest() {
+    lerDest(); const b = $('#dst-salvar'); botaoOcupado(b, true);
+    api('solicitacoes.salvarEmailSuporte', { destinatarios: DEST }).then(r => {
+      DEST = r.destinatarios.map(x => ({ nome: x.nome || '', email: x.email })); botaoOcupado(b, false); desenharDest();
+      toast('Destinatários salvos (' + plural(DEST.length, 'e-mail', 'e-mails') + '). Valem na próxima vez que abrir as Solicitações.', 'ok');
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+})();
+</script>

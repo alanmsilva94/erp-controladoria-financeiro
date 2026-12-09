@@ -1,0 +1,208 @@
+<!-- ui_js_igrejas: Configurações › Base de igrejas — confere a igrejas_nova.json enviada ao Drive e troca a base em uso (só o Administrador). -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, plural, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, exportarXlsx, SESSAO } = ERP;
+  let S = null;   // status
+  let P = null;   // painel Maquinas + cópias semanais (painel.status)
+  let A = null;   // última análise
+  let aba = 'parque';
+  const TIPO = { inativa: ['bad', 'Ficou inativa'], removida: ['bad', 'Saiu da base'], alterada: ['warn', 'Dados mudaram'], encontrada: ['ok', 'Passou a existir'] };
+
+  /* ---------- aviso ao abrir o ERP e no botão Atualizar dados (só Administrador) ---------- */
+  function checar(forcar, comToast) {
+    if (!SESSAO.admin) return;
+    api('igrejas.status', { forcar: !!forcar }).then(s => {
+      ERP.setContador('igrejas', s.pendente ? 1 : 0);
+      if (comToast && s.pendente && location.hash !== '#igrejas')
+        toast('Nova base de igrejas aguardando conferência (' + s.nova.nome + ').', 'info', { rotulo: 'Conferir', fn: () => ERP.irPara('igrejas') }, 12000);
+    }).catch(() => {});
+  }
+  setTimeout(() => checar(false, true), 1500);
+  ERP.quandoAtualizar(() => { A = null; checar(true, true); });
+
+  ERP.registrar({
+    id: 'igrejas', titulo: 'Base de igrejas', admin: true,
+    render: function (c) {
+      return Promise.all([api('igrejas.status', { forcar: true }), api('painel.status').catch(e => ({ erro: msgErro(e) }))]).then(([s, p]) => {
+        S = s; P = p; ERP.setContador('igrejas', s.pendente ? 1 : 0);
+        if (A && (!s.pendente || A.resumo.arquivo !== s.nova.nome)) A = null;
+        desenhar(c);
+      });
+    }
+  });
+
+  function desenhar(c) {
+    c = c || $('#conteudo');
+    const u = S.ultima;
+    c.innerHTML = '<div class="app-page"><div class="app-pagehead"><div><div class="app-chip info">' + ic('settings') + 'CONFIGURAÇÕES</div>' +
+      '<h1 style="margin-top:8px">Base de igrejas</h1><p>A Igrejas.xlsx do Gestão de Dados vira <b>igrejas_nova.json</b> no conversor. Depois do upload no Drive (pasta <b>ERP_APP_Dados/maquinas</b>), ' +
+      'confira aqui as diferenças e confirme. Até a confirmação, o ERP continua usando a base anterior.</p></div></div>' +
+      (S.alteradaForaDoErp ? callout('bad', 'gpp_maybe', 'A base em uso foi alterada fora do ERP',
+        'A igrejas.json mudou no Drive depois da última confirmação (' + esc(dataHoraBr(u.em)) + '). Provavelmente alguém subiu o arquivo direto com esse nome. ' +
+        'A cópia anterior está em <b>' + esc(u.copiaAnterior || 'maquinas/arquivo') + '</b> (pasta do Drive). Suba a base nova como igrejas_nova.json e confirme por aqui.') : '') +
+      '<div class="g gap-4">' +
+      kpi('hero', 'Base em uso', 'church', u ? milhar(u.totalNovo) : '—', u ? 'confirmada em ' + esc(dataHoraBr(u.em)) + ' por ' + esc(quem(u.por)) : (S.atual ? 'arquivo de ' + esc(dataHoraBr(S.atual.modificadoEm)) + ' (antes deste controle)' : 'nenhuma base no Drive')) +
+      kpi(S.pendente ? 'an-kpi-bad' : '', 'Base recebida', S.pendente ? 'mark_email_unread' : 'inbox', S.pendente ? '1 arquivo' : 'nenhuma', S.pendente ? 'enviada em ' + esc(dataHoraBr(S.nova.enviadaEm)) : 'aguardando o próximo envio') +
+      kpi('', 'Última troca', 'history', u ? esc(dataHoraBr(u.em).split(' ')[0]) : '—', u ? plural(u.novas || 0, 'nova', 'novas') + ' · ' + plural(u.alteradas || 0, 'alterada', 'alteradas') + ' · ' + plural(u.removidas || 0, 'removida', 'removidas') : 'sem histórico') +
+      kpi('', 'Igrejas do parque', 'point_of_sale', u && u.igrejasNoParque != null ? milhar(u.igrejasNoParque) : '—', 'com máquina ou pedido pendente') + '</div>' +
+      painelRecebida() + painelHistorico() + painelMaquinas() + '</div>';
+    ligar();
+  }
+  const kpi = (cls, rot, i, v, sub) => '<div class="c3 app-kpi ' + cls + '"><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+  const callout = (tipo, icone, tt, txt) => '<div class="app-callout ' + tipo + '"><div class="row gap-3 top"><div class="ic">' + ic(icone) + '</div><div><div class="tt">' + tt + '</div><p>' + txt + '</p></div></div></div>';
+
+  function painelRecebida() {
+    if (!S.pendente) return '<div class="app-panel"><div class="cab"><div><div class="t">Nenhuma base nova aguardando</div><div class="s">Como enviar a base do mês</div></div></div>' +
+      '<ol style="margin:0;padding-left:20px;line-height:1.7;font-size:13px"><li>Salve a planilha recebida em <span class="mono">Controladoria_APP\\planilhas\\Igrejas.xlsx</span>.</li>' +
+      '<li>Rode <span class="mono">exportar_tudo.bat</span> (ou <span class="mono">conversores\\igrejas\\converter_igrejas.bat</span>). Ele gera <span class="mono">json\\ERP_APP_Dados\\maquinas\\igrejas_nova.json</span>.</li>' +
+      '<li>No Drive, abra <b>ERP_APP_Dados › maquinas</b> e faça o upload do <b>igrejas_nova.json</b> (se perguntar, escolha substituir).</li>' +
+      '<li>Volte aqui ou clique em <b>Atualizar dados</b> no menu lateral.</li></ol></div>';
+    const n = S.nova;
+    let h = '<div class="app-panel"><div class="cab"><div><div class="t">Base recebida: ' + esc(n.nome) + '</div><div class="s">Enviada ao Drive em ' + esc(dataHoraBr(n.enviadaEm)) + ' · ' +
+      (n.bytes / 1048576).toFixed(1).replace('.', ',') + ' MB</div></div><div class="row gap-2">' +
+      '<button class="app-btn' + (A ? '' : ' primario') + '" id="ig-analisar">' + ic('fact_check') + (A ? 'Analisar de novo' : 'Analisar') + '</button>' +
+      (A ? '<button class="app-btn perigo" id="ig-recusar">' + ic('block') + 'Recusar</button>' +
+        '<button class="app-btn primario" id="ig-confirmar"' + (A.bloqueios.length ? ' disabled title="Corrija os erros e gere o arquivo de novo"' : '') + '>' + ic('task_alt') + 'Confirmar base nova</button>' : '') +
+      '</div></div>';
+    if (!A) return h + '<p class="muted" style="margin:0">Clique em <b>Analisar</b> para conferir o arquivo e ver as diferenças em relação à base em uso. Nada é gravado nessa etapa (leva de 10 a 30 segundos).</p></div>';
+    const r = A.resumo;
+    if (A.bloqueios.length) h += callout('bad', 'error', 'Erros que impedem a confirmação', A.bloqueios.map(esc).join('<br>'));
+    if (A.avisos.length) h += callout('warn', 'warning', 'Avisos', A.avisos.map(esc).join('<br>'));
+    if (r.totalNovo != null) {
+      const v = r.variacaoPct;
+      h += '<div class="g gap-4">' +
+        kpi('', 'Igrejas na base nova', 'church', milhar(r.totalNovo), 'em uso: ' + milhar(r.totalAtual) + ' (' + (v > 0 ? '+' : '') + String(v).replace('.', ',') + '%)') +
+        kpi('', 'Novas', 'add_circle', milhar(r.novas), 'códigos que não existiam') +
+        kpi(r.removidas ? 'an-kpi-bad' : '', 'Removidas', 'remove_circle', milhar(r.removidas), r.removidasNoParque ? r.removidasNoParque + ' com máquina ou pedido' : 'nenhuma com máquina') +
+        kpi(r.inativasNoParque ? 'an-kpi-bad' : '', 'Alteradas', 'edit_note', milhar(r.alteradas), r.inativasNoParque ? r.inativasNoParque + ' do parque ficaram inativas' : 'campos em igrejas existentes') + '</div>';
+      const pc = Object.keys(r.porCampo || {}).sort((a, b) => r.porCampo[b] - r.porCampo[a]);
+      if (pc.length) h += '<div style="font-size:12px" class="muted">Campos alterados: ' + pc.map(k => esc(k) + ' ' + milhar(r.porCampo[k])).join(' · ') + '</div>';
+      h += '<div class="muted" style="font-size:12px">Arquivo gerado em ' + esc(r.geradoEm ? dataHoraBr(r.geradoEm) : '—') + (r.origem ? ' a partir de ' + esc(r.origem) : '') + ' · sha256 <span class="mono">' + esc(r.sha256.slice(0, 12)) + '…</span>' +
+        (A.truncado ? ' · listas mostram as primeiras 3.000 linhas' : '') + '</div>';
+      const abas = [['parque', 'point_of_sale', 'Impacto no parque', A.listas.parque.length], ['alteradas', 'edit_note', 'Alteradas', r.alteradas], ['novas', 'add_circle', 'Novas', r.novas], ['removidas', 'remove_circle', 'Removidas', r.removidas]];
+      h += '<div class="app-tabs" style="margin-bottom:0"><div class="abas" role="tablist">' + abas.map(a => '<button type="button" class="app-tab" role="tab" data-ig-aba="' + a[0] + '" aria-selected="' + (a[0] === aba) + '">' +
+        ic(a[1]) + '<span>' + esc(a[2]) + '</span><span class="app-chip neutro" style="margin-left:4px">' + milhar(a[3]) + '</span></button>').join('') + '</div></div>' +
+        '<div class="row end"><button class="btn-mini" id="ig-exp" title="Exportar a lista desta aba">' + ic('download') + ' Exportar (.xlsx)</button></div>' +
+        '<div class="app-tablewrap"><table class="app-table compacta"><thead id="ig-cab"></thead><tbody id="ig-corpo"></tbody></table></div>';
+    }
+    return h + '</div>';
+  }
+
+  const COLS = {
+    parque: [['Código', r => r.id], ['Igreja', r => '<b>' + esc(r.nome) + '</b><div class="sub">' + esc(r.municipio) + ' / ' + esc(r.uf) + '</div>'], ['Situação', r => '<span class="app-chip ' + TIPO[r.tipo][0] + '">' + TIPO[r.tipo][1] + '</span>'],
+      ['Máquinas', r => r.maquinas], ['Pedido pendente', r => r.pedido ? 'sim' : ''], ['Detalhe', r => esc(r.detalhe)]],
+    alteradas: [['Código', r => r.id], ['Igreja', r => '<b>' + esc(r.nome) + '</b><div class="sub">' + esc(r.municipio) + ' / ' + esc(r.uf) + '</div>'], ['Máquinas', r => r.maquinas || ''],
+      ['O que mudou', r => r.mudancas.map(m => '<div><b>' + esc(m.campo) + ':</b> <span class="muted">' + esc(m.de || '—') + '</span> → ' + esc(m.para || '—') + '</div>').join('')]],
+    novas: [['Código', r => r.id], ['Igreja', r => '<b>' + esc(r.nome) + '</b>'], ['Tipo', r => esc(r.tipo)], ['Município / UF', r => esc(r.municipio) + ' / ' + esc(r.uf)], ['Status', r => esc(r.status)]],
+    removidas: [['Código', r => r.id], ['Igreja', r => '<b>' + esc(r.nome) + '</b>'], ['Tipo', r => esc(r.tipo)], ['Município / UF', r => esc(r.municipio) + ' / ' + esc(r.uf)], ['Máquinas', r => r.maquinas || '']]
+  };
+  function tabela() {
+    if (!$('#ig-corpo')) return;
+    const cols = COLS[aba], l = A.listas[aba] || [];
+    $('#ig-cab').innerHTML = '<tr>' + cols.map(c => '<th>' + c[0] + '</th>').join('') + '</tr>';
+    $('#ig-corpo').innerHTML = l.slice(0, 300).map(r => '<tr>' + cols.map(c => '<td>' + c[1](r) + '</td>').join('') + '</tr>').join('') ||
+      '<tr><td colspan="' + cols.length + '" class="muted">Nada nesta lista.</td></tr>';
+    if (l.length > 300) $('#ig-corpo').insertAdjacentHTML('beforeend', '<tr><td colspan="' + cols.length + '" class="muted">Mostrando 300 de ' + milhar(l.length) + '. Use Exportar para ver todas.</td></tr>');
+  }
+  function exportar() {
+    const l = A.listas[aba] || [], b = $('#ig-exp');
+    const base = [['id', 'Código TOTVS', 12], ['nome', 'Igreja', 40], ['municipio', 'Município', 22], ['uf', 'UF', 5]];
+    const extra = { parque: [[r => TIPO[r.tipo][1], 'Situação', 16], ['maquinas', 'Máquinas', 9], [r => r.pedido ? 'sim' : '', 'Pedido pendente', 9], ['detalhe', 'Detalhe', 60]],
+      alteradas: [['maquinas', 'Máquinas', 9], [r => r.mudancas.map(m => m.campo + ': ' + (m.de || '—') + ' → ' + (m.para || '—')).join(' | '), 'O que mudou', 80]],
+      novas: [['tipo', 'Tipo', 12], ['status', 'Status', 10]], removidas: [['tipo', 'Tipo', 12], ['status', 'Status', 10], ['maquinas', 'Máquinas', 9]] }[aba];
+    botaoOcupado(b, true, 'Gerando…');
+    exportarXlsx('Base_igrejas_' + aba + '.xlsx', aba, base.concat(extra), l).then(n => { botaoOcupado(b, false); toast(milhar(n) + ' linhas exportadas.', 'ok'); })
+      .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+
+  function painelHistorico() {
+    const l = S.historico || [];
+    return '<div class="app-panel"><div class="cab"><div><div class="t">Histórico</div><div class="s">Bases confirmadas e recusadas (importacoes_igrejas.json). A base anterior de cada troca fica em ERP_APP_Dados › maquinas › arquivo.</div></div></div>' +
+      '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Registro</th><th>Data</th><th>Ação</th><th>Por</th><th>Igrejas</th><th>Diferenças</th><th>Observação / motivo</th></tr></thead><tbody>' +
+      (l.map(r => '<tr><td class="mono">' + esc(r.id) + '</td><td class="nowrap">' + esc(dataHoraBr(r.em)) + '</td>' +
+        '<td><span class="app-chip ' + (r.acao === 'confirmada' ? 'ok' : 'bad') + '">' + esc(r.acao) + '</span></td><td>' + esc(quem(r.por)) + '</td>' +
+        '<td>' + (r.totalNovo != null ? milhar(r.totalNovo) : '—') + (r.totalAnterior != null ? '<div class="sub">antes: ' + milhar(r.totalAnterior) + '</div>' : '') + '</td>' +
+        '<td>' + (r.acao === 'confirmada' ? milhar(r.novas) + ' novas · ' + milhar(r.alteradas) + ' alteradas · ' + milhar(r.removidas) + ' removidas' : '') + '</td>' +
+        '<td>' + esc(r.motivo || r.obs || '') + (r.renomeadoPara ? '<div class="sub">arquivo: ' + esc(r.renomeadoPara) + '</div>' : '') + '</td></tr>').join('') ||
+        '<tr><td colspan="7" class="muted">Nenhuma base confirmada ou recusada pelo ERP ainda.</td></tr>') + '</tbody></table></div></div>';
+  }
+
+  /* ---------- publicação no painel Maquinas (Portal) e cópias semanais ---------- */
+  function painelMaquinas() {
+    if (!P || P.erro) return callout('warn', 'warning', 'Painel de Máquinas', esc((P && P.erro) || 'Situação indisponível.'));
+    const u = P.ultima, r = u && u.resumo, c = P.copia;
+    const sit = r ? Object.keys(r.porSituacao).map(k => esc(k) + ': ' + milhar(r.porSituacao[k])).join(' · ') : '';
+    return '<div class="app-panel"><div class="cab"><div><div class="t">Painel de Máquinas (Portal Financeiro)</div><div class="s">O ERP grava <span class="mono">maquinas_erp.json</span>, <span class="mono">igrejas_erp.json</span> e <span class="mono">manifest_erp.json</span> na pasta ' +
+      esc(P.pasta && P.pasta.nome || '?') + ' do Drive. A rotina de hora em hora publica quando o parque, as substituições ou a base de igrejas mudam.</div></div>' +
+      '<button type="button" class="app-btn" id="pn-publicar">' + ic('publish') + 'Publicar agora</button></div>' +
+      (r && !r.baseTemMembros ? callout('warn', 'warning', 'Base de igrejas sem Qtd. de membros e Tipo de imóvel',
+        'Gere a base com o conversor atualizado (converter_igrejas.bat), suba e confirme acima. Até lá a rotina automática não publica; o botão publica sem essas colunas.') : '') +
+      '<div class="g gap-4">' +
+      kpi(P.pendente ? 'an-kpi-bad' : '', 'Última publicação', 'publish', u && u.publicadoEm ? esc(dataHoraBr(u.publicadoEm)) : '—',
+        u && u.publicadoEm ? 'por ' + esc(u.publicadoPor === 'rotina' ? 'rotina automática' : quem(u.publicadoPor)) + (P.pendente ? ' · há mudanças a publicar' : ' · em dia') : 'ainda não publicado') +
+      kpi('', 'Linhas de máquinas', 'point_of_sale', r ? milhar(r.linhasMaquinas) : '—', sit || '—') +
+      kpi('', 'Igrejas no painel', 'church', r ? milhar(r.igrejas) : '—', r && r.igrejasSemCadastro ? milhar(r.igrejasSemCadastro) + ' ID(s) sem cadastro na base' : 'todas com cadastro') +
+      kpi(c && c.erros && c.erros.length ? 'an-kpi-bad' : '', 'Cópia semanal', 'backup', c ? esc(dataHoraBr(c.em).split(' ')[0]) : '—',
+        c ? milhar(c.arquivos) + ' arquivos em ERP_APP_Dados › ' + esc(c.pasta) + (c.erros && c.erros.length ? ' · ' + c.erros.length + ' erro(s)' : '') : 'domingo de madrugada; nenhuma cópia ainda') +
+      '</div></div>';
+  }
+
+  function ligar() {
+    const bp = $('#pn-publicar');
+    if (bp) bp.onclick = () => {
+      botaoOcupado(bp, true, 'Publicando…');
+      api('painel.publicar').then(r => api('painel.status').then(p => {
+        P = p; desenhar();
+        toast((r.publicado ? 'Painel de Máquinas atualizado: ' : 'Painel de Máquinas já estava atualizado (nada mudou desde a última publicação): ')
+          + milhar(r.resumo.linhasMaquinas) + ' PDVs e ' + milhar(r.resumo.igrejas) + ' igrejas.', 'ok');
+      })).catch(e => { botaoOcupado(bp, false); toast(msgErro(e), 'erro'); });
+    };
+    const ba = $('#ig-analisar');
+    if (ba) ba.onclick = () => {
+      botaoOcupado(ba, true, 'Analisando…');
+      api('igrejas.analisar').then(a => { A = a; aba = a.listas.parque.length ? 'parque' : 'alteradas'; desenhar(); tabela(); })
+        .catch(e => { botaoOcupado(ba, false); toast(msgErro(e), 'erro'); });
+    };
+    $$('[data-ig-aba]').forEach(b => b.onclick = () => { aba = b.dataset.igAba; $$('[data-ig-aba]').forEach(x => x.setAttribute('aria-selected', x === b)); tabela(); });
+    if ($('#ig-exp')) $('#ig-exp').onclick = exportar;
+    if ($('#ig-confirmar')) $('#ig-confirmar').onclick = formConfirmar;
+    if ($('#ig-recusar')) $('#ig-recusar').onclick = formRecusar;
+    tabela();
+  }
+
+  function formConfirmar() {
+    const r = A.resumo;
+    const m = modal({ titulo: 'Confirmar base nova de igrejas', subtitulo: r.arquivo + ' · ' + milhar(r.totalNovo) + ' igrejas', icone: 'task_alt',
+      corpo: '<p>O ERP vai guardar uma cópia datada da base em uso, passar a usar a base nova e recalcular as igrejas do parque. A Solicitação de Máquinas e o Parque passam a mostrar os dados novos.</p>' +
+        '<ul style="margin:0 0 8px;padding-left:20px;font-size:13px"><li>' + milhar(r.novas) + ' novas, ' + milhar(r.alteradas) + ' alteradas, ' + milhar(r.removidas) + ' removidas</li>' +
+        '<li>' + milhar(A.listas.parque.length) + ' igrejas do parque com mudança</li></ul>' +
+        (A.exigeCiencia ? '<label class="row gap-2" style="font-size:13px;margin-bottom:8px"><input type="checkbox" id="ig-ciente"> Estou ciente de que ' + plural(r.removidasNoParque, 'igreja com máquina ou pedido saiu', 'igrejas com máquina ou pedido saíram') + ' da base.</label>' : '') +
+        '<div class="erp-form"><div class="erp-campo s6"><label>Observação (opcional)</label><input id="ig-obs" placeholder="Ex.: base de novembro/2026 enviada pelo Gestão de Dados"></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" data-ok>' + ic('task_alt') + 'Confirmar</button></div>', naoFecharFora: true });
+    const b = m.raiz.querySelector('[data-ok]');
+    b.onclick = () => {
+      const ciente = !!(m.raiz.querySelector('#ig-ciente') || {}).checked;
+      if (A.exigeCiencia && !ciente) { toast('Marque que está ciente das igrejas que saíram da base.', 'erro'); return; }
+      botaoOcupado(b, true, 'Confirmando…');
+      api('igrejas.confirmar', { sha256: r.sha256, ciente: ciente, obs: m.raiz.querySelector('#ig-obs').value }).then(x => {
+        m.fechar(); A = null; toast('Base de igrejas confirmada (' + x.registro.id + '). A base anterior foi guardada em ' + (x.registro.copiaAnterior || 'arquivo') + '.', 'ok', null, 8000);
+        ERP.irPara('igrejas');
+      }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+  function formRecusar() {
+    const m = modal({ titulo: 'Recusar base recebida', subtitulo: A.resumo.arquivo, icone: 'block', tamanho: 'estreito',
+      corpo: '<p>A base em uso continua valendo. O arquivo será renomeado para <span class="mono">igrejas_recusada_&lt;data&gt;.json</span> e o motivo fica no histórico.</p>' +
+        '<div class="erp-form"><div class="erp-campo s6"><label>Motivo <span class="req">*</span></label><textarea id="ig-motivo" rows="3" placeholder="Ex.: planilha veio sem as igrejas do Norte"></textarea></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn perigo" data-ok>' + ic('block') + 'Recusar</button></div>', naoFecharFora: true });
+    const b = m.raiz.querySelector('[data-ok]');
+    b.onclick = () => {
+      botaoOcupado(b, true, 'Recusando…');
+      api('igrejas.recusar', { motivo: m.raiz.querySelector('#ig-motivo').value }).then(x => {
+        m.fechar(); A = null; toast('Base recusada (' + x.registro.id + '). A base em uso não mudou.', 'ok');
+        ERP.irPara('igrejas');
+      }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    };
+  }
+})();
+</script>

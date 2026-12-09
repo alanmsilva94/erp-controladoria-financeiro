@@ -1,0 +1,375 @@
+<!-- ui_js_solicitacoes: Solicitações de Troca/Manutenção — lista, filtros, formulário com busca de máquina, status, exclusão e planilha .xlsx. -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, plural, semAcento, dataHoraBr, quem, api, msgErro, toast, modal, confirmar, botaoOcupado, pode } = ERP;
+  const STC = { 'Aguardando abertura': 'st-aguardando', 'Chamado aberto': 'st-aberto', 'Em andamento': 'st-andamento', 'Máquina enviada': 'st-enviada', 'Resolvido': 'st-resolvido', 'Cancelado': 'st-cancelado' };
+  const SHEETJS = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+  let estado = null;          // { registros, rev, ultimaExportacao, listas, catalogo }
+  const filtro = { busca: '', status: '', abertas: false, categoria: '' };
+  // Categoria do problema reportado (Hardware = peça física; Software = sistema/conexão).
+  const CAT = { Hardware: ['warn', 'memory'], Software: ['info', 'terminal'] };
+  function chipCat(r) {
+    const c = CAT[r.categoriaProblema];
+    if (!c) return '<span class="app-chip neutro" title="Abra a solicitação e escolha Hardware ou Software">não classificado</span>';
+    return '<span class="app-chip ' + c[0] + '"' + (r.categoriaInferida ? ' title="Classificado automaticamente pelo texto do problema"' : '') + '>' + ic(c[1], 14) + esc(r.categoriaProblema) + (r.categoriaInferida ? '*' : '') + '</span>';
+  }
+  /** Motivos por tipo: { Hardware: [...], Software: [...] }; sem a lista agrupada, usa a lista simples. */
+  function gruposProblemas(L) { return L.solicitacao_problemas_categoria || { '': L.solicitacao_problemas }; }
+  function categoriaDe(L, p) { const g = gruposProblemas(L); return Object.keys(g).find(k => k && g[k].indexOf(p) >= 0) || ''; }
+  function grupoDe(L, p) { const g = (L.solicitacao_problemas_grupos || []).find(x => x.itens.indexOf(p) >= 0); return g ? g.grupo : ''; }
+  /** Opções da lista suspensa: um optgroup por grupo (Software › Sistema / Aplicação …). */
+  function opcoesProblema(L, atual) {
+    const opt = p => '<option' + (p === atual ? ' selected' : '') + '>' + esc(p) + '</option>';
+    const gs = L.solicitacao_problemas_grupos;
+    if (!gs) return Object.entries(gruposProblemas(L)).map(([cat, ps]) => (cat ? '<optgroup label="' + esc(cat) + '">' : '') + ps.map(opt).join('') + (cat ? '</optgroup>' : '')).join('');
+    return gs.map(g => '<optgroup label="' + esc(g.tipo + ' › ' + g.grupo) + '">' + g.itens.map(opt).join('') + '</optgroup>').join('');
+  }
+
+  function chip(s) { return '<span class="st-chip ' + (STC[s] || 'st-aguardando') + '"><i></i>' + esc(s) + '</span>'; }
+  function aberta(r) { return estado.listas.solicitacao_status_fechados.indexOf(r.status) < 0; }
+
+  function carregarCatalogo() {
+    if (estado.catalogo) return Promise.resolve(estado.catalogo);
+    return api('solicitacoes.catalogo').then(c => {
+      c.maquinas.forEach(m => { m._busca = semAcento([m.serie, m.numero, m.igreja, m.cidade, m.estado].join(' ')); });
+      estado.catalogo = c; return c;
+    });
+  }
+
+  /* ------------------------------ e-mail ao suporte ------------------------------ */
+  // Destinatários: vêm do Drive (sistema/parametros.json), editáveis pelo Administrador em Configurações › Usuários e perfis.
+  // Na janela do e-mail ainda dá para ajustar antes de abrir no Gmail.
+  function montarEmail(r) {
+    const h = new Date().getHours(), t = v => String(v == null ? '' : v).trim();
+    const serie = t(r.serie);
+    return {
+      para: (estado.emailPara || []).slice(),
+      assunto: 'Solicitação de Troca de Máquina de Cartão – ' + serie,
+      corpo: [h < 12 ? 'Olá, bom dia!' : h < 18 ? 'Olá, boa tarde!' : 'Olá, boa noite!', '',
+        'Gostaria de solicitar a troca da máquina de cartão abaixo, pois o equipamento apresentou o problema descrito a seguir.', '',
+        'Dados do equipamento:', '',
+        '* Número de série: ' + serie, '* Modelo: ' + t(r.modelo), '* Motivo: ' + t(r.problema), '',
+        'Endereço para retirada/troca:', '',
+        '* Responsável: ' + t(r.responsavel), '* Rua: ' + t(r.endereco), '* Bairro: ' + t(r.bairro), '* Cidade: ' + t(r.cidade),
+        '* Estado: ' + t(r.estado), '* CEP: ' + t(r.cep), '* Telefone: ' + t(r.contato), '',
+        'Solicito, por gentileza, a abertura do chamado e as orientações para realização da substituição do equipamento.', '',
+        'Fico no aguardo da confirmação e do número do chamado.', '', 'Atenciosamente,'].join('\n')
+    };
+  }
+  function copiarTexto(txt) {
+    const legado = () => {
+      const t = document.createElement('textarea'); t.value = txt; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} t.remove();
+      return ok ? Promise.resolve() : Promise.reject({ erro: 'Não foi possível copiar. Selecione o texto e use Ctrl+C.' });
+    };
+    return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(txt).catch(legado) : legado();
+  }
+  /** Janela com a mensagem pronta: copiar ou abrir um novo e-mail no Gmail já preenchido. */
+  function abrirEmail(email) {
+    const tecla = e => { if (e.key === 'Escape') { e.stopPropagation(); md.fechar(); } };   // Esc fecha só esta janela (o formulário continua aberto)
+    const md = modal({ titulo: 'Solicitação por e-mail', subtitulo: 'Visualize, copie ou abra uma nova mensagem no Gmail', icone: 'mail', tamanho: 'largo',
+      corpo: '<div class="erp-form"><div class="erp-campo s6"><label>Para</label><input name="para" value="' + esc(email.para.join('; ')) + '"></div>' +
+        '<div class="erp-campo s6"><label>Assunto</label><input name="assunto" value="' + esc(email.assunto) + '"></div>' +
+        '<div class="erp-campo s6"><label>Mensagem</label><textarea name="corpo" rows="18" style="min-height:300px;font-family:inherit">' + esc(email.corpo) + '</textarea>' +
+        '<span class="dica">O texto pode ser editado antes de copiar ou abrir no e-mail.</span></div></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button><button class="app-btn" data-copiar-assunto>' + ic('content_copy') + 'Copiar assunto</button>' +
+        '<button class="app-btn" data-copiar-corpo>' + ic('content_copy') + 'Copiar mensagem</button><button class="app-btn primario" data-abrir-email>' + ic('mail') + 'Abrir no Gmail</button></div>',
+      aoFechar: () => window.removeEventListener('keydown', tecla, true) });
+    window.addEventListener('keydown', tecla, true);
+    const f = md.raiz, v = n => f.querySelector('[name="' + n + '"]').value;
+    const copiar = (txt, msg) => copiarTexto(txt).then(() => toast(msg, 'ok')).catch(e => toast(msgErro(e), 'erro'));
+    f.querySelector('[data-copiar-assunto]').onclick = () => copiar(v('assunto'), 'Assunto copiado.');
+    f.querySelector('[data-copiar-corpo]').onclick = () => copiar(v('corpo'), 'Mensagem copiada.');
+    f.querySelector('[data-abrir-email]').onclick = () => {
+      const para = v('para').split(/[;,]/).map(s => s.trim()).filter(Boolean).join(',');
+      const url = 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(para) + '&su=' + encodeURIComponent(v('assunto')) + '&body=' + encodeURIComponent(v('corpo').replace(/\r\n/g, '\n'));
+      if (!window.open(url, '_blank')) toast('O navegador bloqueou a nova aba. Libere pop-ups ou use "Copiar mensagem".', 'erro');
+    };
+  }
+
+  /* ------------------------------ página ------------------------------ */
+  ERP.quandoAtualizar(() => { if (estado) estado.catalogo = null; });   // botão "Atualizar dados": relê as máquinas
+
+  ERP.registrar({
+    id: 'solicitacoes', titulo: 'Solicitações de Troca', perm: 'solicitacoes.ver',
+    render: function (c) {
+      return Promise.all([api('solicitacoes.listar'), api('listas'), api('solicitacoes.emailSuporte')]).then(function (r) {
+        estado = { registros: r[0].registros, rev: r[0].rev, ultimaExportacao: r[0].ultimaExportacao, listas: r[1], catalogo: estado && estado.catalogo,
+          emailPara: r[2].destinatarios.map(d => d.email) };
+        c.innerHTML = '<div class="app-page">' +
+          '<div class="app-pagehead"><div><div class="app-chip info">' + ic('point_of_sale') + 'MÁQUINAS DE CARTÃO</div>' +
+          '<h1 style="margin-top:8px">Solicitações de Troca</h1><p>Troca/Manutenção de máquinas. Tudo é salvo no Google Drive com o registro de quem alterou.</p></div>' +
+          '<div class="row wrap gap-2">' +
+          (pode('solicitacoes.exportar') ? '<button class="app-btn" id="sol-planilha">' + ic('table_view') + 'Gerar planilha (.xlsx)</button>' : '') +
+          (pode('solicitacoes.incluir') ? '<button class="app-btn primario" id="sol-nova">' + ic('add') + 'Nova solicitação</button>' : '') + '</div></div>' +
+          '<div id="sol-kpis" class="row wrap gap-2"></div>' +
+          '<div class="app-panel" style="gap:14px"><div class="erp-filtros">' +
+          '<div class="caixa-busca">' + ic('search') + '<input id="sol-busca" type="search" placeholder="Nº, série, cód. TOTVS, protocolo, cidade, responsável…" value="' + esc(filtro.busca) + '"></div>' +
+          '<select id="sol-status" class="app-sel"><option value="">Todos os status</option>' + estado.listas.solicitacao_status.map(s => '<option' + (s === filtro.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>' +
+          '<select id="sol-cat" class="app-sel"><option value="">Hardware e software</option>' + ['Hardware', 'Software'].map(s => '<option' + (s === filtro.categoria ? ' selected' : '') + '>' + s + '</option>').join('') +
+            '<option value="-"' + (filtro.categoria === '-' ? ' selected' : '') + '>Não classificado</option></select>' +
+          '<label class="ck"><input type="checkbox" id="sol-abertas"' + (filtro.abertas ? ' checked' : '') + '> Só abertas</label>' +
+          '<span class="erp-cont" id="sol-cont"></span></div>' +
+          '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Nº / Série</th><th>Status</th><th>Problema reportado</th><th>Local</th><th>Responsável / Contato</th><th>Protocolo</th><th>Última alteração</th><th></th></tr></thead>' +
+          '<tbody id="sol-corpo"></tbody></table></div>' +
+          '<div id="sol-exp" class="muted" style="font-size:12px"></div></div></div>';
+        $('#sol-busca').oninput = e => { filtro.busca = e.target.value; tabela(); };
+        $('#sol-status').onchange = e => { filtro.status = e.target.value; tabela(); };
+        $('#sol-abertas').onchange = e => { filtro.abertas = e.target.checked; tabela(); };
+        $('#sol-cat').onchange = e => { filtro.categoria = e.target.value; tabela(); };
+        if ($('#sol-nova')) $('#sol-nova').onclick = () => abrirForm(null);
+        if ($('#sol-planilha')) $('#sol-planilha').onclick = gerarPlanilha;
+        $('#sol-corpo').addEventListener('click', e => {
+          const b = e.target.closest('[data-editar]'); if (b) abrirForm(estado.registros.find(x => x.id === b.dataset.editar));
+          const em = e.target.closest('[data-email]'); if (em) abrirEmail(montarEmail(estado.registros.find(x => x.id === em.dataset.email)));
+        });
+        $('#sol-corpo').addEventListener('change', e => {
+          const s = e.target.closest('select[data-status]'); if (s) mudarStatus(s.dataset.status, s.value, s);
+        });
+        tabela();
+        carregarCatalogo().catch(() => {});   // já deixa o catálogo pronto para o formulário
+        if (ERP._novaSolicitacao && pode('solicitacoes.incluir')) { const pre = ERP._novaSolicitacao; ERP._novaSolicitacao = null; abrirForm(null, pre); }
+      });
+    }
+  });
+
+  function filtradas() {
+    const q = semAcento(filtro.busca.trim());
+    return estado.registros.filter(r => {
+      if (filtro.status && r.status !== filtro.status) return false;
+      if (filtro.abertas && !aberta(r)) return false;
+      if (filtro.categoria && (filtro.categoria === '-' ? !!r.categoriaProblema : r.categoriaProblema !== filtro.categoria)) return false;
+      if (q && semAcento([r.numero, r.serie, r.igrejaId, r.protocolo, r.cidade, r.estado, r.bairro, r.responsavel, r.contato, r.problema, r.categoriaProblema, r.obs, r.id].join(' ')).indexOf(q) < 0) return false;
+      return true;
+    }).sort((a, b) => (aberta(b) - aberta(a)) || b.ordemPlanilha - a.ordemPlanilha);
+  }
+
+  function tabela() {
+    const cont = {};
+    estado.registros.forEach(r => { cont[r.status] = (cont[r.status] || 0) + 1; });
+    const abertas = estado.registros.filter(aberta).length;
+    ERP.setContador('solicitacoes', abertas);
+    $('#sol-kpis').innerHTML = '<span class="app-chip info">' + ic('inbox') + plural(abertas, 'aberta', 'abertas') + '</span>' +
+      estado.listas.solicitacao_status.filter(s => cont[s]).map(s => '<button type="button" class="st-chip ' + (STC[s] || '') + '" data-f="' + esc(s) + '"' +
+        (filtro.status === s ? ' style="outline:2px solid currentColor"' : '') + '><i></i>' + esc(s) + ': ' + cont[s] + '</button>').join('');
+    $$('#sol-kpis [data-f]').forEach(b => b.onclick = () => { filtro.status = filtro.status === b.dataset.f ? '' : b.dataset.f; $('#sol-status').value = filtro.status; tabela(); });
+    // Contagem por categoria (das solicitações abertas, que é o que pede ação)
+    const ab = estado.registros.filter(aberta), nc = k => ab.filter(r => (r.categoriaProblema || '-') === k).length;
+    $('#sol-kpis').insertAdjacentHTML('beforeend', '<span class="muted" style="font-size:12px;margin-left:6px">Abertas por tipo:</span>' +
+      [['Hardware', 'Hardware'], ['Software', 'Software'], ['-', 'Não classificado']].filter(x => nc(x[0])).map(x =>
+        '<button type="button" class="app-chip ' + (CAT[x[0]] ? CAT[x[0]][0] : 'neutro') + '" data-fc="' + x[0] + '" style="border:0;cursor:pointer' + (filtro.categoria === x[0] ? ';outline:2px solid currentColor' : '') + '">' +
+        (CAT[x[0]] ? ic(CAT[x[0]][1], 14) : '') + x[1] + ': ' + nc(x[0]) + '</button>').join(''));
+    $$('#sol-kpis [data-fc]').forEach(b => b.onclick = () => { filtro.categoria = filtro.categoria === b.dataset.fc ? '' : b.dataset.fc; $('#sol-cat').value = filtro.categoria; tabela(); });
+
+    const lista = filtradas(), ed = pode('solicitacoes.alterar');
+    $('#sol-cont').textContent = 'Exibindo ' + lista.length + ' de ' + estado.registros.length;
+    $('#sol-corpo').innerHTML = lista.length ? lista.map(r =>
+      '<tr><td class="mono"><b>' + esc(r.numero) + '</b><div class="sub">' + esc(r.serie) + ' · ' + esc(r.modelo) + '</div></td>' +
+      '<td>' + (ed ? '<select class="st-chip sel-status ' + (STC[r.status] || '') + '" data-status="' + r.id + '">' +
+        estado.listas.solicitacao_status.map(s => '<option' + (s === r.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>' : chip(r.status)) +
+        '<div class="sub">' + esc(r.statusData || 'sem data') + '</div></td>' +
+      '<td class="prob"' + (r.problemaOriginal ? ' title="Texto anterior: ' + esc(r.problemaOriginal) + '"' : '') + '>' + esc(r.problema) + '<div class="row wrap gap-2" style="margin-top:4px">' + chipCat(r) + (r.problemaPadrao ? '' : '<span class="app-chip neutro" title="Texto fora da lista padrão">livre</span>') +
+        (r.obs ? '<span class="app-chip info" title="' + esc(r.obs) + '">' + ic('sticky_note_2', 14) + 'obs</span>' : '') + '</div></td>' +
+      '<td class="loc">' + esc(r.cidade) + '/' + esc(r.estado) + '<div class="sub">' + esc(r.bairro) + '</div></td>' +
+      '<td>' + esc(r.responsavel) + '<div class="sub">' + esc(r.contato) + '</div></td>' +
+      '<td class="mono">' + esc(r.protocolo || '—') + '</td>' +
+      '<td class="nowrap">' + esc(dataHoraBr(r.atualizadoEm)) + '<div class="sub">' + esc(quem(r.atualizadoPor)) + '</div></td>' +
+      '<td class="nowrap"><button class="btn-mini" data-email="' + r.id + '" title="Visualizar / enviar mensagem de solicitação por e-mail">' + ic('mail') + '</button>' +
+      '<button class="btn-mini" data-editar="' + r.id + '" title="Abrir">' + ic(ed ? 'edit' : 'visibility') + '</button></td></tr>').join('')
+      : '<tr><td colspan="8"><div class="app-vazio">Nenhuma solicitação encontrada com esses filtros.</div></td></tr>';
+    const u = estado.ultimaExportacao;
+    $('#sol-exp').innerHTML = u ? ic('history', 14) + ' Última planilha gerada em ' + esc(dataHoraBr(u.em)) + ' por ' + esc(quem(u.por)) + ' (' + u.linhas + ' linhas).' : '';
+  }
+
+  function atualizarLocal(reg) {
+    const i = estado.registros.findIndex(x => x.id === reg.id);
+    if (reg.ativo === false) { if (i >= 0) estado.registros.splice(i, 1); }
+    else if (i >= 0) estado.registros[i] = reg; else estado.registros.push(reg);
+    tabela();
+  }
+
+  function mudarStatus(id, status, sel) {
+    const r = estado.registros.find(x => x.id === id);
+    sel.disabled = true;
+    api('solicitacoes.status', { id: id, status: status, rev: r.rev }).then(d => {
+      atualizarLocal(d.registro); toast('Solicitação ' + r.numero + ': ' + status + '.', 'ok');
+    }).catch(e => { toast(msgErro(e), 'erro'); tabela(); });
+  }
+
+  /* ------------------------------ formulário ------------------------------ */
+  function abrirForm(r, pre) {
+    const novo = !r, ed = pode(r ? 'solicitacoes.alterar' : 'solicitacoes.incluir');
+    r = r || { numero: '', serie: '', modelo: '', problema: '', estado: '', cidade: '', bairro: '', endereco: '', cep: '', responsavel: '', contato: '', protocolo: '', obs: '', status: 'Chamado aberto', historico: [] };
+    const L = estado.listas, outro = r.problema && L.solicitacao_problemas.indexOf(r.problema) < 0;
+    const campo = (cls, nome, rot, req, input, dica) => '<div class="erp-campo ' + cls + '" data-c="' + nome + '"><label>' + rot + (req ? ' <span class="req">*</span>' : '') + '</label>' + input + (dica ? '<span class="dica">' + dica + '</span>' : '') + '</div>';
+    const inp = (nome, extra) => '<input name="' + nome + '" value="' + esc(r[nome]) + '"' + (extra || '') + (ed ? '' : ' disabled') + '>';
+    const corpo = '<div id="f-erro" class="col gap-2"></div><div id="f-avisos" class="col gap-2"></div><div class="erp-form">' +
+      '<div class="sec">Máquina</div>' +
+      '<div class="erp-campo s3" data-c="serie"><label>Nº de Série <span class="req">*</span></label><div class="erp-ac">' + inp('serie', ' class="mono" autocomplete="off" placeholder="Digite série, PDV ou igreja"') +
+        '<div class="erp-ac-lista" hidden></div></div><span class="dica">Escolha na lista para preencher os dados da igreja.</span></div>' +
+      campo('s1', 'numero', 'Nº (PDV)', false, inp('numero', ' class="mono"')) +
+      campo('s2', 'modelo', 'Modelo', true, inp('modelo')) +
+      '<div class="erp-campo s3" data-c="problema"><label>Problema reportado <span class="req">*</span></label><select name="problemaSel"' + (ed ? '' : ' disabled') + '><option value="">Selecione…</option>' +
+        opcoesProblema(L, r.problema) +
+        '<option value="__outro"' + (outro ? ' selected' : '') + '>Outro (descrever)</option></select><span class="dica" data-catdica></span></div>' +
+      '<div class="erp-campo s3" data-outro' + (outro ? '' : ' hidden') + '><label>Descreva o problema <span class="req">*</span></label><input name="problemaOutro" value="' + esc(outro ? r.problema : '') + '"' + (ed ? '' : ' disabled') + '></div>' +
+      '<div class="erp-campo s3" data-c="categoria" data-outro' + (outro ? '' : ' hidden') + '><label>Tipo do problema <span class="req">*</span></label><select name="problemaCat"' + (ed ? '' : ' disabled') + '>' +
+        '<option value="">Selecione…</option>' + ['Hardware', 'Software'].map(c => '<option' + (outro && c === r.categoriaProblema ? ' selected' : '') + '>' + c + '</option>').join('') + '</select>' +
+        '<span class="dica">' + (outro && r.categoriaInferida ? 'Sugerido pelo texto; confirme ao salvar.' : 'Hardware = peça física (bateria, leitor, impressora, tamper). Software = sistema, conexão ou transação.') + '</span></div>' +
+      '<div class="sec">Local de entrega</div>' +
+      campo('s1', 'estado', 'UF', true, inp('estado', ' maxlength="2"')) + campo('s3', 'cidade', 'Cidade', true, inp('cidade')) + campo('s2', 'bairro', 'Bairro', false, inp('bairro')) +
+      campo('s4', 'endereco', 'Endereço', true, inp('endereco')) + campo('s2', 'cep', 'CEP', true, inp('cep', ' class="mono" maxlength="9" placeholder="00000-000"')) +
+      campo('s3', 'responsavel', 'Responsável', true, inp('responsavel')) + campo('s3', 'contato', 'Contato', true, inp('contato')) +
+      '<div class="sec">Chamado</div>' +
+      campo('s3', 'protocolo', 'Protocolo', false, inp('protocolo', ' class="mono" inputmode="numeric"'), 'Guardado como texto, sem perder dígitos.') +
+      campo('s3', 'status', 'Status', true, '<select name="status"' + (ed ? '' : ' disabled') + '>' + L.solicitacao_status.map(s => '<option' + (s === r.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>',
+        novo ? '' : 'Desde ' + esc(r.statusData || '—')) +
+      campo('s6', 'obs', 'Observação', false, '<textarea name="obs" maxlength="1000" rows="3" placeholder="Informações relevantes sobre a troca (ex.: horário para entrega, quem recebe, detalhes do defeito)"' + (ed ? '' : ' disabled') + '>' + esc(r.obs || '') + '</textarea>',
+        'Uso interno: não vai para a planilha nem para o e-mail. Até 1.000 caracteres.') +
+      (r.historico && r.historico.length ? '<div class="erp-campo s6"><label>Histórico</label><div class="erp-historico">' + r.historico.slice().reverse().map(h =>
+        '<div><i></i><b>' + esc(h.status) + '</b><span class="muted">' + esc(h.data || '') + (h.por ? ' · ' + esc(quem(h.por)) : '') + '</span></div>').join('') + '</div></div>' : '') +
+      '</div>';
+    const podeExcluir = !novo && pode('solicitacoes.excluir') && r.origem === 'sistema' && !r.exportadoEm;
+    const rod = (podeExcluir ? '<button class="app-btn perigo" data-excluir>' + ic('delete') + 'Excluir</button>' :
+      '<span class="muted" style="font-size:12px">' + (novo ? 'Nova solicitação' : esc(r.id) + ' · criada por ' + esc(quem(r.criadoPor)) + (r.exportadoEm ? ' · já está na planilha' : '')) + '</span>') +
+      '<div class="dir"><button class="app-btn" data-fechar>' + (ed ? 'Cancelar' : 'Fechar') + '</button>' +
+      (ed ? '<button class="app-btn primario" data-salvar>' + ic('save') + 'Salvar</button>' : '') + '</div>';
+    const m = modal({ titulo: novo ? 'Nova solicitação de troca' : 'Solicitação Nº ' + r.numero, subtitulo: 'Troca/Manutenção · mesmos campos da planilha "Solicitação de Troca de Maquinas"',
+      icone: 'swap_horiz', tamanho: 'largo', corpo: corpo, rodape: rod, naoFecharFora: true });
+    const f = m.raiz, el = n => f.querySelector('[name="' + n + '"]');
+
+    window.fraseExemplo = function (s) { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLocaleLowerCase('pt-BR'); return t.replace(/(^|[.!?]\s+)(\p{L})/gu, function (m, a, b) { return a + b.toLocaleUpperCase('pt-BR'); }); };
+    el('problemaOutro').onblur = function () { this.value = window.fraseExemplo(this.value); };
+    function mostrarCat() {
+      const v = el('problemaSel').value, c = v && v !== '__outro' ? categoriaDe(L, v) : '';
+      const g = c ? grupoDe(L, v) : '';
+      f.querySelector('[data-catdica]').innerHTML = c ? 'Tipo: <b>' + esc(c) + '</b>' + (g ? ' · ' + esc(g) : '') : '';
+    }
+    el('problemaSel').onchange = function () { const o = this.value === '__outro'; $$('[data-outro]', f).forEach(x => x.hidden = !o); mostrarCat(); if (o) el('problemaOutro').focus(); };
+    mostrarCat();
+    el('cep').oninput = function () { const d = this.value.replace(/\D/g, '').slice(0, 8); this.value = d.length > 5 ? d.slice(0, 5) + '-' + d.slice(5) : d; };
+    el('estado').oninput = function () { this.value = this.value.toUpperCase(); };
+
+    /* autocompletar */
+    const lista = f.querySelector('.erp-ac-lista'); let itens = [], idx = -1;
+    function mostrar(q) {
+      lista.hidden = false;
+      if (!estado.catalogo) { lista.innerHTML = '<div class="vazio">Carregando máquinas…</div>'; carregarCatalogo().then(() => mostrar(el('serie').value)).catch(e => { lista.innerHTML = '<div class="vazio">' + esc(msgErro(e)) + '</div>'; }); return; }
+      const t = semAcento(q.trim()), todas = estado.catalogo.maquinas;
+      const achadas = t ? todas.filter(x => x._busca.indexOf(t) >= 0) : todas;
+      itens = achadas.slice(0, 40); idx = -1;
+      lista.innerHTML = '<div class="topo">' + (t ? milhar(achadas.length) + ' máquina(s) encontrada(s)' : 'Mostrando 40 de ' + milhar(todas.length) + ' · digite para filtrar') + '</div>' +
+        (itens.length ? itens.map((x, i) => '<div class="it" data-i="' + i + '"><b class="mono">' + esc(x.serie || '(sem série)') + ' · PDV ' + esc(x.numero || '—') + '</b>' +
+          '<span>' + esc(x.igreja || 'Sem estabelecimento') + (x.cidade ? ' — ' + esc(x.cidade) + '/' + esc(x.estado) : '') + ' · ' + esc(x.modelo) + (x.inativa ? ' · igreja inativa' : '') + '</span></div>').join('')
+          : '<div class="vazio">Nenhuma máquina para "' + esc(q) + '".</div>');
+    }
+    function escolher(i) {
+      const x = itens[i]; if (!x) return;
+      lista.hidden = true;
+      ['numero', 'serie', 'modelo', 'estado', 'cidade', 'bairro', 'endereco', 'cep', 'responsavel', 'contato'].forEach(k => { el(k).value = x[k] || ''; });
+      verificar();
+    }
+    if (ed) {
+      el('serie').addEventListener('focus', () => mostrar(el('serie').value));
+      el('serie').addEventListener('input', () => mostrar(el('serie').value));
+      el('serie').addEventListener('keydown', e => {
+        if (lista.hidden) return;
+        const els = $$('.it', lista);
+        if (e.key === 'ArrowDown') { idx = Math.min(els.length - 1, idx + 1); e.preventDefault(); }
+        else if (e.key === 'ArrowUp') { idx = Math.max(0, idx - 1); e.preventDefault(); }
+        else if (e.key === 'Enter') { e.preventDefault(); escolher(idx < 0 ? 0 : idx); return; }
+        else if (e.key === 'Escape') { e.stopPropagation(); lista.hidden = true; return; }
+        els.forEach((x, i) => x.classList.toggle('ativo', i === idx)); if (els[idx]) els[idx].scrollIntoView({ block: 'nearest' });
+      });
+      lista.addEventListener('mousedown', e => { const it = e.target.closest('.it'); if (it) { e.preventDefault(); escolher(Number(it.dataset.i)); } });
+      el('serie').addEventListener('blur', () => setTimeout(() => { lista.hidden = true; verificar(); }, 150));
+      el('numero').addEventListener('change', verificar);
+    }
+
+    function dados() {
+      const o = {};
+      ['numero', 'serie', 'modelo', 'estado', 'cidade', 'bairro', 'endereco', 'cep', 'responsavel', 'contato', 'protocolo', 'status', 'obs'].forEach(k => { o[k] = el(k).value.trim(); });
+      o.problema = el('problemaSel').value === '__outro' ? window.fraseExemplo(el('problemaOutro').value) : el('problemaSel').value;
+      o.categoriaProblema = el('problemaSel').value === '__outro' ? el('problemaCat').value : categoriaDe(L, o.problema);
+      return o;
+    }
+    /* avisos na tela (o servidor confere de novo ao salvar) */
+    function verificar() {
+      const d = dados(), av = [];
+      const ks = d.serie.toUpperCase().replace(/\s+/g, ''), n = /^[-\s]*$/.test(d.numero || '') ? '' : d.numero;
+      estado.registros.forEach(x => {
+        if (x.id === r.id || !aberta(x)) return;
+        if (ks && x.serie.toUpperCase().replace(/\s+/g, '') === ks)
+          av.push(['warn', 'content_copy', 'Já existe solicitação aberta para esta série: ' + x.serie + (x.numero ? ' · Nº ' + x.numero : '') + ' (' + x.status + ').']);
+      });
+      if (estado.catalogo && ks) {
+        const porSerie = estado.catalogo.maquinas.find(x => x.serie.replace(/\s+/g, '') === ks);
+        const porPdv = n && estado.catalogo.maquinas.find(x => x.numero === n);
+        if (!porSerie && porPdv && porPdv.serie) av.push(['bad', 'rule', 'Na base, o PDV ' + n + ' é a série ' + porPdv.serie + '.']);
+        else if (!porSerie && !porPdv) av.push(['info', 'help', 'Máquina não encontrada na base (confira série e PDV).']);
+        const mm = porSerie || porPdv; if (mm && mm.inativa) av.push(['warn', 'block', 'A igreja desta máquina está inativa.']);
+      }
+      f.querySelector('#f-avisos').innerHTML = av.map(a => '<div class="erp-aviso ' + (a[0] === 'warn' ? '' : a[0]) + '">' + ic(a[1]) + '<span>' + esc(a[2]) + '</span></div>').join('');
+    }
+    if (!novo) carregarCatalogo().then(verificar).catch(() => {});
+    if (novo && pre && pre.serie) {   // veio da ficha da máquina: já escolhe a máquina
+      el('serie').value = pre.serie;
+      carregarCatalogo().then(() => { const i = estado.catalogo.maquinas.findIndex(x => x.serie === pre.serie); if (i >= 0) { itens = [estado.catalogo.maquinas[i]]; escolher(0); } lista.hidden = true; }).catch(() => {});
+    }
+
+    if (podeExcluir) f.querySelector('[data-excluir]').onclick = () => confirmar('Excluir a solicitação Nº <b>' + esc(r.numero) + '</b>? Ela ainda não foi para a planilha.', { perigo: true, ok: 'Excluir', titulo: 'Excluir solicitação' })
+      .then(ok => { if (!ok) return; return api('solicitacoes.excluir', { id: r.id, rev: r.rev }).then(() => { atualizarLocal(Object.assign({}, r, { ativo: false })); m.fechar(); toast('Solicitação excluída.', 'ok'); }); })
+      .catch(e => toast(msgErro(e), 'erro'));
+
+    // O e-mail ao suporte fica só na lista (ícone ao lado do lápis), depois de salvar: assim o registro nunca fica para trás.
+    const bSalvar = f.querySelector('[data-salvar]');
+    if (bSalvar) bSalvar.onclick = function salvar(_, confirmarDup) {
+      const d = dados(); d.id = r.id; d.rev = r.rev; if (confirmarDup === true) d.confirmarDuplicada = true;
+      $$('.erp-campo.erro', f).forEach(x => x.classList.remove('erro')); f.querySelector('#f-erro').innerHTML = '';
+      botaoOcupado(bSalvar, true);
+      api('solicitacoes.salvar', d).then(res => {
+        botaoOcupado(bSalvar, false);
+        if (res.precisaConfirmar) {
+          return confirmar(res.avisos.map(a => esc(a.msg)).join('<br>') + '<br><br>Salvar mesmo assim?', { titulo: 'Solicitação aberta para a mesma máquina', icone: 'warning', ok: 'Salvar mesmo assim' })
+            .then(ok => { if (ok) salvar(null, true); });
+        }
+        atualizarLocal(res.registro); m.fechar();
+        toast((novo ? 'Solicitação criada: Nº ' : 'Solicitação salva: Nº ') + res.registro.numero + '.', 'ok');
+      }).catch(e => {
+        botaoOcupado(bSalvar, false);
+        (e.erros || []).forEach(t => { const k = (/"([^"]+)"/.exec(t) || [])[1]; const mapa = { 'Nº': 'numero', 'Nº de Série': 'serie', 'Modelo': 'modelo', 'Problema Reportado': 'problema', 'Estado': 'estado', 'Cidade': 'cidade', 'Endereço': 'endereco', 'CEP': 'cep', 'Responsável': 'responsavel', 'Contato': 'contato', 'Status': 'status', 'Tipo do problema': 'categoria' };
+          const c2 = f.querySelector('[data-c="' + (mapa[k] || (/CEP/.test(t) ? 'cep' : /Protocolo/.test(t) ? 'protocolo' : '')) + '"]'); if (c2) c2.classList.add('erro'); });
+        f.querySelector('#f-erro').innerHTML = '<div class="erp-aviso bad">' + ic('error') + '<span>' + esc(msgErro(e)) + '</span></div>';
+        f.querySelector('.m-corpo').scrollTop = 0; f.scrollTop = 0;
+        if (e.tipo === 'ErroConflito') toast('Outra pessoa alterou esta solicitação. Feche e abra de novo.', 'erro');
+      });
+    };
+  }
+
+  /* ------------------------------ planilha .xlsx ------------------------------ */
+  function carregarSheetJS() {
+    if (window.XLSX) return Promise.resolve();
+    return new Promise((ok, falha) => { const s = document.createElement('script'); s.src = SHEETJS; s.onload = ok; s.onerror = () => falha({ erro: 'Não foi possível carregar a biblioteca de planilhas.' }); document.head.appendChild(s); });
+  }
+  function gerarPlanilha() {
+    const b = $('#sol-planilha'); botaoOcupado(b, true, 'Gerando…');
+    Promise.all([api('solicitacoes.planilha'), carregarSheetJS()]).then(r => {
+      const d = r[0];
+      const aoa = [d.titulos].concat(d.linhas.map(l => l.map((v, i) => {
+        const t = String(v == null ? '' : v);
+        if ((i === 0 || i === 11) && /^\d+$/.test(t) && t.length <= 15) return Number(t);   // Nº e Protocolo como número (igual ao original)
+        return t;
+      })));
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      for (let i = 1; i < aoa.length; i++) { const ref = XLSX.utils.encode_cell({ r: i, c: 11 }); if (ws[ref] && ws[ref].t === 'n') ws[ref].z = '0'; }
+      ws['!cols'] = [8, 16, 12, 40, 8, 18, 16, 36, 11, 22, 20, 18, 26].map(w => ({ wch: w }));
+      ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: 12 } }) };
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, d.aba);
+      XLSX.writeFile(wb, d.nomeArquivo);
+      botaoOcupado(b, false);
+      toast('Planilha gerada com ' + d.linhas.length + ' linhas. Substitua o arquivo da rede pelo baixado.', 'ok', null, 6000);
+      return api('solicitacoes.listar').then(l => { estado.registros = l.registros; estado.ultimaExportacao = l.ultimaExportacao; tabela(); });
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+})();
+</script>

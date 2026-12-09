@@ -1,0 +1,305 @@
+<!-- ui_js_operacoes: Operações por Cód. TOTVS (aba de Máquinas de Cartão) — por igreja: membros, máquinas ativas, % de utilização, média mensal e total arrecadado (cartão + Pix), com PDVs e gráficos mensais. As transações vêm da pasta "base de dados" do Drive (manifest.json, pix.json e cartoes.*.json), lidas pelo servidor e gravadas resumidas por PDV e mês (43_Svc_Operacoes.gs). -->
+<style>
+.op-util{display:flex;align-items:center;gap:8px;min-width:120px}
+.op-util .barra{flex:1;height:6px;border-radius:99px;background:var(--container);overflow:hidden}
+.op-util .barra i{display:block;height:100%;border-radius:99px;background:var(--ok)}
+.op-util.parcial .barra i{background:var(--warn)} .op-util.zero .barra i{background:var(--bad)}
+.op-util b{font-size:12px;font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+.op-util.zero b{color:var(--bad)}
+.op-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.op-graf{position:relative;height:260px}
+.op-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.op-kpis .app-kpi{padding:14px 16px;gap:8px}
+.op-kpis .app-kpi .valor{font-size:20px;line-height:26px}
+</style>
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, semAcento, dataHoraBr, quem, api, msgErro, toast, modal, botaoOcupado, pode, exportarXlsx, paginar, MESES } = ERP;
+  const CHARTJS = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+  let D = null;          // { meta, igrejas, semCadastro, meses, linhas }
+  const F = { busca: '', tipo: '', uf: '', util: '', ord: 'total', dir: -1, pag: 1, porPag: 25 };
+  let graficos = [];
+
+  /* ------------------------------ formatação ------------------------------ */
+  const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const pct = v => (Math.round(v * 10) / 10).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + '%';
+  const rotMes = m => MESES[Number(m.slice(5, 7)) - 1] + '/' + m.slice(2, 4);
+  /** "2026-11-12T14:21:00" (sem fuso, hora local da base) -> "12/11/2026 14:21". */
+  const dataGerada = s => { const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(s || ''); return m ? m[3] + '/' + m[2] + '/' + m[1] + ' ' + m[4] + ':' + m[5] : (s || '—'); };
+  function tipoTxt(t) { return String(t || '').toLowerCase().replace(/(^|\s)(\S)/g, (x, a, b) => a + b.toUpperCase()).replace(/\b(De|Da|Do)\b/g, w => w.toLowerCase()); }
+
+  /** Cards KPI das janelas (Ver PDVs e Gráficos): [rótulo, ícone, valor, subtítulo, classe]. O primeiro é o destaque. */
+  const cardsKpi = l => '<div class="op-kpis">' + l.map((x, i) => '<div class="app-kpi ' + (x[4] || (i ? '' : 'hero')) + '"><div class="topo-k"><span class="rotulo">' + x[0] + '</span>' + ic(x[1], 18) + '</div>' +
+    '<div class="valor">' + x[2] + '</div>' + (x[3] ? '<div class="sub">' + x[3] + '</div>' : '') + '</div>').join('') + '</div>';
+
+  /* ------------------------------ cálculos ------------------------------ */
+  /** Meses do período importado (do primeiro ao último, sem buracos). */
+  function periodo(meta) {
+    const ext = ['cartao', 'pix'].map(k => meta[k]).filter(Boolean);
+    if (!ext.length) return [];
+    let de = ext.map(x => x.de).sort()[0], ate = ext.map(x => x.ate).sort().pop();
+    const out = [];
+    for (let a = Number(de.slice(0, 4)), m = Number(de.slice(5, 7)); (a + '-' + String(m).padStart(2, '0')) <= ate && out.length < 60; m++) {
+      if (m > 12) { m = 1; a++; }
+      out.push(a + '-' + String(m).padStart(2, '0'));
+    }
+    return out;
+  }
+  function somaPdv(m) { let qc = 0, vc = 0, qp = 0, vp = 0; Object.keys(m || {}).forEach(k => { const a = m[k]; qc += a[0]; vc += a[1]; qp += a[2]; vp += a[3]; }); return { qc, vc, qp, vp, tx: qc + qp, total: vc + vp }; }
+  /** Linha da tabela a partir de uma igreja. */
+  function linha(g) {
+    const maqs = g.maquinas.map(x => Object.assign({}, x, somaPdv(x.m)));
+    const outros = g.outros.map(x => Object.assign({}, x, somaPdv(x.m)));
+    const todos = maqs.concat(outros);
+    const comTx = maqs.filter(x => x.tx > 0).length;
+    const r = {
+      id: g.id, nome: g.nome || 'Código ' + g.id, tipo: g.tipo, uf: g.uf, municipio: g.municipio, regiao: g.regiao, membros: g.membros, responsavel: g.responsavel,
+      maqs: maqs, outros: outros, qtd: maqs.length, comTx: comTx, util: maqs.length ? comTx / maqs.length * 100 : 0,
+      cartao: todos.reduce((s, x) => s + x.vc, 0), pix: todos.reduce((s, x) => s + x.vp, 0), tx: todos.reduce((s, x) => s + x.tx, 0)
+    };
+    r.total = r.cartao + r.pix;
+    r.media = D.meses.length ? r.total / D.meses.length : 0;
+    r.local = [g.municipio, g.uf].filter(Boolean).join('/');
+    r._busca = semAcento([g.id, r.nome, g.municipio, g.uf, g.regiao, todos.map(x => x.pdv + ' ' + x.serie).join(' ')].join(' '));
+    return r;
+  }
+  /** Série mensal de uma linha: cartão, Pix, total, transações, máquinas com movimento e % de utilização. */
+  function mensal(r) {
+    return D.meses.map(mes => {
+      let c = 0, p = 0, tx = 0, ativas = 0;
+      r.maqs.concat(r.outros).forEach(x => { const a = x.m[mes]; if (a) { c += a[1]; p += a[3]; tx += a[0] + a[2]; } });
+      r.maqs.forEach(x => { const a = x.m[mes]; if (a && a[0] + a[2] > 0) ativas++; });
+      return { mes, cartao: c, pix: p, total: c + p, tx, ativas, util: r.qtd ? ativas / r.qtd * 100 : 0 };
+    });
+  }
+
+  /** Os PDVs fora do Parque juntos, no formato de uma linha (para o gráfico mensal). Não têm igreja;
+   *  a utilização é a parte desses PDVs que teve transação (no período e em cada mês). */
+  function linhaFora(fora) {
+    const comTx = fora.filter(x => x.tx > 0).length;
+    const r = { id: null, semIgreja: true, nome: 'PDVs fora do Parque', maqs: fora, outros: [], qtd: fora.length, comTx: comTx, util: fora.length ? comTx / fora.length * 100 : 0,
+      cartao: fora.reduce((s, x) => s + x.vc, 0), pix: fora.reduce((s, x) => s + x.vp, 0), tx: fora.reduce((s, x) => s + x.tx, 0) };
+    r.total = r.cartao + r.pix;
+    r.media = D.meses.length ? r.total / D.meses.length : 0;
+    return r;
+  }
+
+  /* ------------------------------ tela ------------------------------ */
+  ERP.registrar({
+    id: 'operacoes', titulo: 'Operações por Cód. TOTVS', perm: 'operacoes.ver',
+    render: function (c) {
+      return api('operacoes.dados').then(d => {
+        D = d; D.meses = periodo(d.meta); D.linhas = d.igrejas.map(linha);
+        const temBase = !!(d.meta.cartao || d.meta.pix);
+        const ls = D.linhas, nMaq = ls.reduce((s, r) => s + r.qtd, 0), nTx = ls.reduce((s, r) => s + r.comTx, 0);
+        const total = ls.reduce((s, r) => s + r.total, 0), cart = ls.reduce((s, r) => s + r.cartao, 0), pix = ls.reduce((s, r) => s + r.pix, 0);
+        const ociosas = temBase ? ls.filter(r => r.qtd && !r.total).length : 0;
+        const fora = d.semCadastro.map(x => Object.assign({}, x, somaPdv(x.m))), foraTot = fora.reduce((s, x) => s + x.total, 0);
+        const per = D.meses.length ? rotMes(D.meses[0]) + ' a ' + rotMes(D.meses[D.meses.length - 1]) + ' (' + D.meses.length + (D.meses.length === 1 ? ' mês)' : ' meses)') : 'sem transações na base';
+        const kpi = (cls, rot, i, v, sub) => '<div class="c4 app-kpi ' + cls + '"><div class="topo-k"><span class="rotulo">' + rot + '</span>' + ic(i) + '</div><div class="valor">' + v + '</div><div class="sub">' + sub + '</div></div>';
+        c.innerHTML = '<div class="app-page" style="gap:20px">' +
+          '<div class="app-pagehead"><div><h2 style="font-size:22px;font-weight:700">Operações por Cód. TOTVS</h2>' +
+          '<p>Movimento de cartão e Pix de cada igreja, com as máquinas ativas do Parque. Período: <b>' + esc(per) + '</b>' +
+          (d.meta.fonte ? ' · base do Drive gerada em ' + esc(dataGerada(d.meta.fonte.geradoEm)) : '') + '.</p></div>' +
+          '<div class="row gap-2">' +
+          '<button class="app-btn" id="op-exp"' + (temBase ? '' : ' disabled') + '>' + ic('download') + 'Exportar filtradas (.xlsx)</button></div></div>' +
+          (d.meta.erroFonte ? '<div class="app-callout ' + (temBase ? 'warn' : 'bad') + '"><div class="row gap-3 top"><div class="ic">' + ic('cloud_off') + '</div><div><div class="tt">' +
+            (temBase ? 'Não foi possível atualizar a base de transações' : 'Base de transações não encontrada') + '</div>' +
+            '<p>' + esc(d.meta.erroFonte) + ' Avise o administrador do ERP para conferir a base de transações no Drive.' +
+            (temBase ? ' A tela mostra a última base lida com sucesso.' : ' Enquanto isso, a tabela mostra só membros e máquinas.') + '</p></div></div></div>' : '') +
+          (fora.length ? '<div class="app-callout info"><div class="row gap-3 top"><div class="ic">' + ic('help') + '</div><div><div class="tt">' + milhar(fora.length) + (fora.length === 1 ? ' PDV com movimento não está' : ' PDVs com movimento não estão') + ' no Parque de máquinas</div>' +
+            '<p>' + brl(foraTot) + ' sem igreja. Esses valores não entram nos totais por igreja. <button class="app-btn" style="height:28px;margin-left:6px" id="op-fora">' + ic('point_of_sale', 16) + 'Ver PDVs</button>' +
+            '<button class="app-btn primario" style="height:28px;margin-left:6px" id="op-fora-graf" title="Linha mensal de entradas desses PDVs"' + (D.meses.length ? '' : ' disabled') + '>' + ic('monitoring', 16) + 'Gráficos</button></p></div></div></div>' : '') +
+          '<div class="g gap-4">' +
+          kpi('hero', 'Igrejas com máquina', 'church', milhar(ls.filter(r => r.qtd).length), milhar(ls.length) + ' na lista (inclui igrejas só com PDV antigo)') +
+          kpi('', 'Máquinas ativas alocadas', 'point_of_sale', milhar(nMaq), milhar(nTx) + ' com transação no período') +
+          kpi('', '% Utilização global', 'speed', nMaq && temBase ? pct(nTx / nMaq * 100) : '—', 'máquinas com ao menos uma transação') +
+          kpi('', 'Total arrecadado', 'payments', brl(total), 'Cartão ' + brl(cart) + ' · Pix ' + brl(pix)) +
+          kpi('', 'Média mensal', 'calendar_month', D.meses.length ? brl(total / D.meses.length) : '—', D.meses.length ? 'total ÷ ' + D.meses.length + (D.meses.length === 1 ? ' mês' : ' meses') : 'sem período') +
+          kpi(ociosas ? 'an-kpi-bad' : '', 'Igrejas 100% ociosas', 'block', temBase ? milhar(ociosas) : '—', 'com máquina e R$ 0,00 no período') + '</div>' +
+          '<div class="app-panel" style="gap:12px"><div class="erp-filtros" id="op-filtros"></div><div class="app-tablewrap"><table class="app-table compacta"><thead id="op-cab"></thead><tbody id="op-corpo"></tbody></table></div><div id="op-pag"></div></div></div>';
+        filtros(); tabela();
+        if ($('#op-fora')) $('#op-fora').onclick = () => verFora(fora);
+        if ($('#op-fora-graf')) $('#op-fora-graf').onclick = () => verGraficos(linhaFora(fora));
+        $('#op-exp').onclick = () => {
+          const b = $('#op-exp'); botaoOcupado(b, true, 'Gerando…');
+          exportarXlsx('Operacoes_por_Cod_TOTVS.xlsx', 'Operações', [['id', 'Cód. TOTVS', 11], ['nome', 'Igreja', 40], [r => tipoTxt(r.tipo), 'Tipo', 12], ['uf', 'UF', 5], ['municipio', 'Município', 24],
+            ['regiao', 'Região', 12], ['membros', 'Qtd. de membros', 12], ['qtd', 'Qtd. de máquinas', 12], ['comTx', 'Máquinas com transação', 14], [r => Math.round(r.util * 10) / 10, '% Utilização', 11],
+            [r => Math.round(r.cartao * 100) / 100, 'Cartão (R$)', 14], [r => Math.round(r.pix * 100) / 100, 'Pix (R$)', 14], [r => Math.round(r.total * 100) / 100, 'Total arrecadado (R$)', 16],
+            [r => Math.round(r.media * 100) / 100, 'Média mensal (R$)', 14], ['tx', 'Transações', 11]], filtradas())
+            .then(n => { botaoOcupado(b, false); toast(milhar(n) + ' igrejas exportadas.', 'ok'); }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+        };
+      });
+    }
+  });
+
+  function filtros() {
+    const uniq = f => Array.from(new Set(D.linhas.map(f).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b), 'pt-BR'));
+    const opt = (v, t, at) => '<option value="' + esc(v) + '"' + (String(at) === String(v) ? ' selected' : '') + '>' + esc(t) + '</option>';
+    $('#op-filtros').innerHTML = '<div class="caixa-busca">' + ic('search') + '<input id="op-busca" type="search" placeholder="Igreja, Cód. TOTVS, município, PDV ou série" value="' + esc(F.busca) + '"></div>' +
+      '<select class="app-sel" data-f="tipo">' + opt('', 'Todos os tipos', F.tipo) + uniq(r => r.tipo).map(v => opt(v, tipoTxt(v), F.tipo)).join('') + '</select>' +
+      '<select class="app-sel" data-f="uf">' + opt('', 'Todas as UFs', F.uf) + uniq(r => r.uf).map(v => opt(v, v, F.uf)).join('') + '</select>' +
+      '<select class="app-sel" data-f="util">' + opt('', 'Todas as utilizações', F.util) + opt('full', '100% utilizada', F.util) + opt('partial', 'Parcial (1% a 99%)', F.util) + opt('zero', 'Ociosas (0%)', F.util) + '</select>' +
+      '<button type="button" class="app-btn" id="op-limpar" title="Limpar todos os filtros">' + ic('close') + 'Limpar</button><span class="erp-cont" id="op-cont"></span>';
+    $('#op-busca').oninput = e => { F.busca = e.target.value; F.pag = 1; tabela(); };
+    $$('[data-f]', $('#op-filtros')).forEach(s => s.onchange = () => { F[s.dataset.f] = s.value; F.pag = 1; tabela(); });
+    $('#op-limpar').onclick = () => { Object.assign(F, { busca: '', tipo: '', uf: '', util: '', pag: 1 }); filtros(); tabela(); };
+  }
+  function filtradas() {
+    const q = semAcento(F.busca.trim());
+    const l = D.linhas.filter(r => (!q || r._busca.indexOf(q) >= 0) && (!F.tipo || r.tipo === F.tipo) && (!F.uf || r.uf === F.uf) &&
+      (!F.util || (F.util === 'full' ? r.qtd && r.util >= 100 : F.util === 'partial' ? r.util > 0 && r.util < 100 : r.qtd && r.util === 0)));
+    const val = r => F.ord === 'local' ? r.local : r[F.ord];
+    return l.sort((a, b) => { const x = val(a), y = val(b);
+      const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x || '').localeCompare(String(y || ''), 'pt-BR', { numeric: true });
+      return (c || a.id - b.id) * F.dir; });
+  }
+  function tabela() {
+    const cols = [['nome', 'Igreja'], ['tipo', 'Tipo'], ['local', 'Local'], ['membros', 'Qtd. de membros', 'r'], ['qtd', 'Qtd. de máquinas', 'c'], ['util', '% de utilização'],
+      ['media', 'Média arrecadada', 'r'], ['total', 'Total arrecadado', 'r'], [null, 'Ações', 'c']];
+    $('#op-cab').innerHTML = '<tr>' + cols.map(c => '<th' + (c[0] ? ' data-ord="' + c[0] + '" style="cursor:pointer' : ' style="') + (c[2] === 'r' ? ';text-align:right' : c[2] === 'c' ? ';text-align:center' : '') + '">' +
+      c[1] + (F.ord === c[0] ? (F.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>').join('') + '</tr>';
+    $$('[data-ord]', $('#op-cab')).forEach(th => th.onclick = () => { const o = th.dataset.ord; if (F.ord === o) F.dir *= -1; else { F.ord = o; F.dir = ['nome', 'tipo', 'local'].indexOf(o) >= 0 ? 1 : -1; } tabela(); });
+    const l = filtradas(), pg = paginar(l, F.pag, F.porPag);
+    $('#op-cont').textContent = milhar(l.length) + ' de ' + milhar(D.linhas.length);
+    $('#op-corpo').innerHTML = pg.itens.length ? pg.itens.map(r => {
+      const cls = !r.qtd ? 'zero' : r.util >= 100 ? '' : r.util > 0 ? 'parcial' : 'zero';
+      return '<tr><td><a href="#" data-pdv="' + r.id + '" style="font-weight:600">' + esc(r.nome) + '</a><div class="sub">Cód. TOTVS ' + esc(r.id) + '</div></td>' +
+        '<td>' + (r.tipo ? '<span class="app-chip neutro">' + esc(tipoTxt(r.tipo)) + '</span>' : '<span class="muted">—</span>') + '</td>' +
+        '<td>' + esc(r.local || '—') + '<div class="sub">' + esc(r.regiao || '') + '</div></td>' +
+        '<td class="op-num">' + (r.membros ? milhar(r.membros) : '<span class="muted">—</span>') + '</td>' +
+        '<td style="text-align:center;font-weight:600">' + r.qtd + (r.outros.length ? '<div class="sub" title="PDVs antigos ou de máquinas fora de uso com movimento no período">+' + r.outros.length + ' antigo' + (r.outros.length > 1 ? 's' : '') + '</div>' : '') + '</td>' +
+        '<td>' + (r.qtd ? '<div class="op-util ' + cls + '"><div class="barra"><i style="width:' + Math.min(100, r.util) + '%"></i></div><b>' + pct(r.util) + '</b></div><div class="sub">' + r.comTx + ' de ' + r.qtd + ' com transação</div>' : '<span class="muted">sem máquina ativa</span>') + '</td>' +
+        '<td class="op-num" style="color:var(--ok);font-weight:600">' + brl(r.media) + '</td>' +
+        '<td class="op-num" style="font-weight:700">' + brl(r.total) + '</td>' +
+        '<td style="white-space:nowrap;text-align:center"><button type="button" class="app-btn" style="height:30px" data-pdv="' + r.id + '" title="Máquinas e PDVs desta igreja">' + ic('point_of_sale', 16) + 'Ver PDVs</button> ' +
+        '<button type="button" class="app-btn primario" style="height:30px" data-graf="' + r.id + '" title="Linha mensal de entradas e de utilização"' + (D.meses.length ? '' : ' disabled') + '>' + ic('monitoring', 16) + 'Gráficos</button></td></tr>';
+    }).join('') : '<tr><td colspan="9"><div class="app-vazio">' + (D.linhas.length ? 'Nenhuma igreja com esses filtros.' : 'Nenhuma igreja com máquina ativa no Parque.') + '</div></td></tr>';
+    $('#op-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#op-pag')).forEach(b => b.onclick = () => { F.pag = Number(b.dataset.pag); tabela(); });
+    $('[data-porpag]', $('#op-pag')).onchange = e => { F.porPag = Number(e.target.value); F.pag = 1; tabela(); };
+    const ach = id => D.linhas.find(r => String(r.id) === String(id));
+    $$('[data-pdv]', $('#op-corpo')).forEach(b => b.onclick = e => { e.preventDefault(); verPdvs(ach(b.dataset.pdv)); });
+    $$('[data-graf]', $('#op-corpo')).forEach(b => b.onclick = () => verGraficos(ach(b.dataset.graf)));
+  }
+
+  /* ------------------------------ Ver PDVs ------------------------------ */
+  function tabelaPdvs(lista, comSituacao) {
+    return '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>PDV</th><th>Série / modelo</th><th style="text-align:right">Cartão (qtd)</th><th style="text-align:right">Cartão (R$)</th>' +
+      '<th style="text-align:right">Pix (qtd)</th><th style="text-align:right">Pix (R$)</th><th style="text-align:right">Total (R$)</th><th>Situação</th></tr></thead><tbody>' +
+      lista.slice().sort((a, b) => b.total - a.total).map(x => '<tr><td class="mono" style="font-weight:700">' + (x.pdv == null ? '—' : esc(x.pdv)) + '</td><td class="mono">' + esc(x.serie || '—') + '<div class="sub">' + esc(x.modelo || '') + '</div></td>' +
+        '<td class="op-num">' + milhar(x.qc) + '</td><td class="op-num">' + brl(x.vc) + '</td><td class="op-num">' + milhar(x.qp) + '</td><td class="op-num">' + brl(x.vp) + '</td>' +
+        '<td class="op-num" style="font-weight:700">' + brl(x.total) + '</td><td>' + (comSituacao ? '<span class="app-chip neutro">' + esc(x.situacao) + '</span>'
+          : x.tx > 0 ? '<span class="app-chip ok">Com movimento</span>' : '<span class="app-chip bad">Sem movimento</span>') + '</td></tr>').join('') +
+      '</tbody></table></div>';
+  }
+  function verPdvs(r) {
+    if (!r) return;
+    const md = modal({ titulo: r.nome, icone: 'point_of_sale', tamanho: 'largo',
+      subtitulo: 'Cód. TOTVS ' + r.id + (r.tipo ? ' · ' + tipoTxt(r.tipo) : '') + (r.local ? ' · ' + r.local : '') + (r.responsavel ? ' · Resp.: ' + r.responsavel : ''),
+      corpo: cardsKpi([['Total arrecadado', 'payments', brl(r.total), 'Cartão ' + brl(r.cartao) + ' · Pix ' + brl(r.pix)],
+        ['Média mensal', 'calendar_month', D.meses.length ? brl(r.media) : '—', D.meses.length ? 'total ÷ ' + D.meses.length + (D.meses.length === 1 ? ' mês' : ' meses') : ''],
+        ['Máquinas ativas', 'point_of_sale', milhar(r.qtd), milhar(r.comTx) + ' com transação' + (r.qtd ? ' · ' + pct(r.util) : ''), r.qtd && !r.comTx ? 'an-kpi-bad' : ''],
+        ['Membros', 'groups', r.membros ? milhar(r.membros) : '—', '']]) +
+        '<div class="sec" style="margin-top:16px">Máquinas ativas</div>' + (r.maqs.length ? tabelaPdvs(r.maqs.map(x => Object.assign({}, x)), false) : '<p class="muted">Nenhuma máquina ativa no Parque.</p>') +
+        (r.outros.length ? '<div class="sec" style="margin-top:16px">Outros PDVs com movimento no período</div><p class="muted" style="font-size:12px;margin-bottom:8px">PDVs antigos, de máquinas substituídas, baixadas ou em estoque, ou de máquinas que estavam aqui e foram transferidas (só os meses em que eram desta igreja). Entram no total da igreja, mas não na utilização.</p>' + tabelaPdvs(r.outros, true) : ''),
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button>' + (D.meses.length ? '<button class="app-btn primario" id="op-ir-graf">' + ic('monitoring') + 'Ver gráficos</button>' : '') + '</div>' });
+    const b = $('#op-ir-graf', md.raiz); if (b) b.onclick = () => { md.fechar(); verGraficos(r); };
+  }
+  function verFora(fora) {
+    // Mesmos indicadores do "Ver PDVs" das igrejas, sem membros (esses PDVs não têm Cód. TOTVS).
+    const r = linhaFora(fora), comTx = fora.filter(x => x.tx > 0).length;
+    const md = modal({ titulo: 'PDVs com movimento fora do Parque', icone: 'help', tamanho: 'largo',
+      subtitulo: 'PDVs que aparecem nos arquivos da Maquinas mas não estão em nenhuma máquina do Parque. Cadastre a máquina para o movimento entrar na igreja certa.',
+      corpo: cardsKpi([['Total arrecadado', 'payments', brl(r.total), 'Cartão ' + brl(r.cartao) + ' · Pix ' + brl(r.pix)],
+        ['Média mensal', 'calendar_month', D.meses.length ? brl(r.media) : '—', D.meses.length ? 'total ÷ ' + D.meses.length + (D.meses.length === 1 ? ' mês' : ' meses') : ''],
+        ['Máquinas ativas', 'point_of_sale', milhar(fora.length), milhar(comTx) + ' com transação · sem Cód. TOTVS']]) +
+        '<div class="sec" style="margin-top:16px">PDVs</div>' + tabelaPdvs(fora, true), rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button>' + (D.meses.length ? '<button class="app-btn primario" id="op-fora-ir-graf">' + ic('monitoring') + 'Ver gráficos</button>' : '') + '</div>' });
+    const b = $('#op-fora-ir-graf', md.raiz); if (b) b.onclick = () => { md.fechar(); verGraficos(linhaFora(fora)); };
+  }
+
+  /* ------------------------------ Gráficos ------------------------------ */
+  function carregarChart() {
+    if (window.Chart) return Promise.resolve(window.Chart);
+    return new Promise((ok, falha) => { const s = document.createElement('script'); s.src = CHARTJS; s.onload = () => ok(window.Chart);
+      s.onerror = () => falha({ erro: 'Não foi possível carregar a biblioteca de gráficos (verifique a internet).' }); document.head.appendChild(s); });
+  }
+  /** Planilha das movimentações dos PDVs da igreja: linhas da base (Drive), resumo mensal e totais por PDV. */
+  function baixarMov(r, ms, b) {
+    const todos = r.maqs.concat(r.outros), info = {};
+    todos.forEach(x => { if (x.pdv != null) info[x.pdv] = x; });
+    const pdvs = Object.keys(info).map(Number);
+    if (!pdvs.length) { toast('Esta igreja não tem PDV cadastrado para buscar as movimentações.', 'erro'); return; }
+    botaoOcupado(b, true, 'Gerando planilha…');
+    Promise.all([api('operacoes.movimentos', { pdvs: pdvs, igrejaId: r.id }), ERP.carregarSheetJS()]).then(res => {
+      const d = res[0], X = res[1], moeda = '"R$" #,##0.00';
+      const sit = x => x.situacao || 'Máquina ativa', c2 = n => Math.round((n || 0) * 100) / 100;
+      const dataCel = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 25569 : (s || ''); };
+      const folha = (aoa, larg, fmt) => {
+        const ws = X.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = larg.map(w => ({ wch: w }));
+        if (aoa.length > 1) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: aoa.length - 1, c: larg.length - 1 } }) };
+        Object.keys(fmt).forEach(c => { for (let i = 1; i < aoa.length; i++) { const cel = ws[X.utils.encode_cell({ r: i, c: Number(c) })]; if (cel && cel.t === 'n') cel.z = fmt[c]; } });
+        return ws;
+      };
+      const mov = [['Data', 'Hora', 'PDV', 'Série', 'Situação da máquina', 'Meio', 'Forma', 'Bandeira', 'Status', 'Qtd. transações', 'Valor (R$)']]
+        .concat(d.linhas.map(l => { const x = info[l[2]] || {}; return [dataCel(l[0]), l[1], l[2], x.serie || '', x.pdv != null ? sit(x) : '', l[3], l[4], l[5], l[6], l[7], l[8]]; }));
+      const mes = [['Mês', 'Cartão (R$)', 'Pix (R$)', 'Total (R$)', 'Transações', 'Máq. com movimento', 'Máq. ativas', '% Utilização']]
+        .concat(ms.map(x => [rotMes(x.mes), c2(x.cartao), c2(x.pix), c2(x.total), x.tx, x.ativas, r.qtd, r.qtd ? Math.round(x.util * 10) / 1000 : '']));
+      const porPdv = [['PDV', 'Série', 'Modelo', 'Situação', 'Cartão (qtd)', 'Cartão (R$)', 'Pix (qtd)', 'Pix (R$)', 'Total (R$)']]
+        .concat(todos.slice().sort((a, c) => c.total - a.total).map(x => [x.pdv == null ? '' : x.pdv, x.serie || '', x.modelo || '', sit(x), x.qc, c2(x.vc), x.qp, c2(x.vp), c2(x.total)]));
+      const wb = X.utils.book_new();
+      X.utils.book_append_sheet(wb, folha(mov, [11, 7, 8, 16, 20, 8, 10, 12, 11, 10, 14], { 0: 'dd/mm/yyyy', 10: moeda }), 'Movimentações');
+      X.utils.book_append_sheet(wb, folha(mes, [10, 15, 15, 15, 12, 12, 11, 12], { 1: moeda, 2: moeda, 3: moeda, 7: '0.0%' }), 'Resumo mensal');
+      X.utils.book_append_sheet(wb, folha(porPdv, [8, 16, 14, 20, 12, 15, 10, 15, 15], { 5: moeda, 7: moeda, 8: moeda }), 'Por PDV');
+      X.writeFile(wb, r.semIgreja ? 'Movimentacoes_PDVs_fora_do_Parque.xlsx' : 'Movimentacoes_TOTVS_' + r.id + '.xlsx');
+      botaoOcupado(b, false);
+      toast(d.linhas.length ? 'Planilha gerada com ' + milhar(d.linhas.length) + ' linhas de movimentação.' : 'Planilha gerada. Nenhuma movimentação desses PDVs na base de transações.', 'ok');
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+  function verGraficos(r) {
+    if (!r) return;
+    const ms = mensal(r), pico = ms.reduce((a, x) => x.total > a.total ? x : a, { total: 0, mes: '' });
+    const mediaUtil = ms.length ? ms.reduce((s, x) => s + x.util, 0) / ms.length : 0;
+    const si = !!r.semIgreja;   // PDVs fora do Parque: sem igreja
+    const md = modal({ titulo: 'Evolução mensal · ' + r.nome, icone: 'monitoring', tamanho: 'largo',
+      subtitulo: si ? milhar(r.qtd) + ' PDVs com movimento que não estão em nenhuma máquina do Parque. Esses valores não entram nos totais por igreja.'
+        : 'Cód. TOTVS ' + r.id + (r.tipo ? ' · ' + tipoTxt(r.tipo) : '') + (r.local ? ' · ' + r.local : ''),
+      corpo: cardsKpi([['Total arrecadado', 'payments', brl(r.total), 'Cartão ' + brl(r.cartao) + ' · Pix ' + brl(r.pix)],
+        ['Média mensal', 'calendar_month', brl(r.media), 'total ÷ ' + ms.length + (ms.length === 1 ? ' mês' : ' meses')],
+        ['Mês de pico', 'trending_up', pico.mes ? rotMes(pico.mes) : '—', pico.mes ? brl(pico.total) : ''],
+        ['Utilização', 'speed', r.qtd ? pct(r.util) : '—', r.qtd ? (si ? milhar(r.comTx) + ' de ' + milhar(r.qtd) + ' PDVs · ' : 'no período · ') + 'média mensal ' + pct(mediaUtil) : 'sem máquina ativa', r.qtd && !r.comTx ? 'an-kpi-bad' : '']]) +
+        '<div class="sec" style="margin-top:16px">Entradas por mês (R$)</div><div class="op-graf"><canvas id="op-c1"></canvas></div>' +
+        '<div class="sec" style="margin-top:16px">% de utilização ' + (si ? 'dos PDVs' : 'das máquinas') + ' por mês</div><div class="op-graf" style="height:220px"><canvas id="op-c2"></canvas></div>' +
+        '<div class="sec" style="margin-top:16px">Mês a mês</div><div class="app-tablewrap"><table class="app-table compacta"><thead><tr><th>Mês</th><th style="text-align:right">Cartão</th><th style="text-align:right">Pix</th>' +
+        '<th style="text-align:right">Total</th><th style="text-align:right">Transações</th><th style="text-align:center">' + (si ? 'PDVs' : 'Máq.') + ' com movimento</th><th style="text-align:right">% Utilização</th></tr></thead><tbody>' +
+        ms.map(x => '<tr><td><b>' + rotMes(x.mes) + '</b></td><td class="op-num">' + brl(x.cartao) + '</td><td class="op-num">' + brl(x.pix) + '</td><td class="op-num" style="font-weight:700">' + brl(x.total) + '</td>' +
+          '<td class="op-num">' + milhar(x.tx) + '</td><td style="text-align:center">' + x.ativas + ' de ' + r.qtd + '</td><td class="op-num" style="font-weight:600;color:' + (x.util ? 'var(--ok)' : 'var(--bad)') + '">' + (r.qtd ? pct(x.util) : '—') + '</td></tr>').join('') +
+        '</tbody></table></div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button><button class="app-btn primario" id="op-mov" title="Planilha com as movimentações de cartão e Pix dos PDVs desta igreja">' + ic('download') + 'Baixar movimentações (.xlsx)</button></div>',
+      aoFechar: () => { graficos.forEach(g => g.destroy()); graficos = []; } });
+    const bm = $('#op-mov', md.raiz); if (bm) bm.onclick = () => baixarMov(r, ms, bm);
+    carregarChart().then(Chart => {
+      const css = getComputedStyle(document.documentElement), cor = n => css.getPropertyValue(n).trim();
+      const texto = cor('--on-variant') || '#555', grade = cor('--outline-variant') || '#ddd';
+      Chart.defaults.color = texto; Chart.defaults.font.family = 'Inter, system-ui, sans-serif'; Chart.defaults.font.size = 11;
+      const labels = ms.map(x => rotMes(x.mes));
+      const eixoX = { grid: { display: false } };
+      graficos.push(new Chart($('#op-c1', md.raiz), { type: 'line',
+        data: { labels, datasets: [
+          { label: 'Total', data: ms.map(x => x.total), borderColor: cor('--primary') || '#003594', backgroundColor: 'rgba(0,81,213,.10)', borderWidth: 2.5, tension: .3, fill: true, pointRadius: 3 },
+          { label: 'Cartão', data: ms.map(x => x.cartao), borderColor: cor('--info') || '#0051D5', borderWidth: 2, borderDash: [5, 4], tension: .2, pointRadius: 2 },
+          { label: 'Pix', data: ms.map(x => x.pix), borderColor: cor('--ok') || '#059669', borderWidth: 2, tension: .2, pointRadius: 2 }] },
+        options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { position: 'top', labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: c => ' ' + c.dataset.label + ': ' + brl(c.parsed.y) } } },
+          scales: { x: eixoX, y: { beginAtZero: true, grid: { color: grade }, ticks: { callback: v => v >= 1000 ? 'R$ ' + (v / 1000).toLocaleString('pt-BR') + ' mil' : 'R$ ' + v } } } } }));
+      graficos.push(new Chart($('#op-c2', md.raiz), { type: 'line',
+        data: { labels, datasets: [{ label: '% de utilização', data: ms.map(x => Math.round(x.util * 10) / 10), borderColor: cor('--warn') || '#B45309', backgroundColor: 'rgba(180,83,9,.12)', borderWidth: 2.5, tension: .3, fill: true, pointRadius: 3 }] },
+        options: { responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ' Utilização: ' + pct(c.parsed.y) } } },
+          scales: { x: eixoX, y: { min: 0, max: 100, grid: { color: grade }, ticks: { callback: v => v + '%' } } } } }));
+    }).catch(e => toast(msgErro(e), 'erro'));
+  }
+
+})();
+</script>

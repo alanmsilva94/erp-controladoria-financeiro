@@ -1,0 +1,471 @@
+<!-- ui_js_coleta: página "Coleta de máquinas" — respostas do formulário das igrejas, em abas (mesmo padrão de Máquinas de Cartão):
+     Dados atualizados · Com defeito · Inativas · Igrejas sem resposta. Ver = coleta.ver; acompanhar = coleta.acompanhar;
+     em Dados atualizados, só o administrador tem a coluna Ações (visualizar, editar e excluir a resposta; atualizar a ficha no ERP).
+     Tudo o que vem das igrejas passa por esc() antes de entrar no HTML. -->
+<script>
+(function () {
+  const { $, $$, esc, ic, milhar, plural, semAcento, dataHoraBr, api, msgErro, toast, botaoOcupado, exportarXlsx, paginar } = ERP;
+  // [id da aba, ícone, rótulo, cor do selo do contador, chave em contagens]
+  const ABAS = [['coleta_atualizados', 'table_rows', 'Dados atualizados', 'info', 'atualizados'], ['coleta_defeito', 'build', 'Com defeito', 'bad', 'defeitos'],
+    ['coleta_inativas', 'pause_circle', 'Inativas', 'info', 'inativas'], ['coleta_semresp', 'schedule', 'Igrejas sem resposta', 'warn', 'semResposta']];
+
+  /* ---------- dados: uma leitura serve as quatro abas; "Atualizar dados" lê de novo ---------- */
+  let V = null, pV = null;
+  function carregar() {
+    if (!pV) pV = api('coleta.visao').then(v => { V = v; ERP.setContador('coleta_defeito', v.contagens.defeitos); return v; }).catch(e => { pV = null; throw e; });
+    return pV;
+  }
+  ERP.quandoAtualizar(() => { V = null; pV = null; });
+
+  /* ---------- utilidades ---------- */
+  const traco = '<span class="muted">—</span>';
+  const t = v => v == null || v === '' ? traco : esc(v);
+  const mono = v => v == null || v === '' ? traco : '<span class="mono">' + esc(v) + '</span>';
+  const sub = v => v ? '<div class="sub">' + esc(v) + '</div>' : '';
+  const chip = (txt, cor) => '<span class="app-chip ' + cor + '">' + esc(txt) + '</span>';
+  const dataBr = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4) : '';
+  const dataHora = iso => iso ? dataBr(iso) + ' ' + iso.slice(11, 16) : '';
+  const diaMes = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) : '';
+  const cidadeUf = l => l.uf ? (l.municipio || '—') + '/' + l.uf : (l.municipio || '');
+  function fone(x) {
+    const d = String(x || '').replace(/\D/g, '');
+    if (d.length === 11) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+    if (d.length === 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
+    return x || '';
+  }
+  const SIT = { em_uso: ['Em uso', 'neutro'], com_defeito: ['Com defeito', 'bad'], inativa: ['Inativa', 'warn'] };
+  const textoAberta = m => 'Aberta em ' + diaMes(m.em) + ' por ' + String(m.por || '').split('@')[0] + (m.protocoloErp ? ' (nº ' + m.protocoloErp + ')' : '');
+
+  /* ---------- colunas: [título, célula(l) -> HTML, [[valor(l), título no Excel, largura?], ...]] ---------- */
+  const IGREJA = [
+    ['TOTVS', l => mono(l.igrejaId), [[l => l.igrejaId, 'Código TOTVS', 12]]],
+    ['Igreja', l => t(l.igreja), [[l => l.igreja, 'Igreja', 36]]],
+    ['Endereço', l => t(l.endereco) + sub([l.bairro, cidadeUf(l)].filter(Boolean).join(' · ')),
+      [[l => l.endereco, 'Endereço', 36], [l => l.bairro, 'Bairro', 20], [l => l.municipio, 'Município', 22], [l => l.uf, 'UF', 5], [l => l.cep, 'CEP', 11]]],
+    ['Responsável', l => t(l.responsavel), [[l => l.responsavel, 'Responsável', 28]]],
+    ['Telefone', l => l.telefone ? '<span style="white-space:nowrap">' + esc(fone(l.telefone)) + '</span>' : traco, [[l => fone(l.telefone), 'Telefone', 16]]]
+  ];
+  const informado = ['Informado em', l => '<span style="white-space:nowrap">' + esc(dataHora(l.recebidoEm)) + '</span>' + sub(l.protocolo),
+    [[l => dataHora(l.recebidoEm), 'Informado em', 17], [l => l.protocolo, 'Protocolo', 18]]];
+  const modelo = ['Modelo', l => l.modelo ? esc(l.modelo) : '<span class="muted">Fora do parque</span>', [[l => l.modelo || 'Fora do parque', 'Modelo', 16]]];
+
+  const PAGS = {
+    coleta_atualizados: {
+      arq: 'Dados_atualizados', vazio: 'Nenhuma máquina encontrada com estes filtros.',
+      desc: 'Máquinas que as igrejas informaram no formulário: PDV, nº de série e situação, como a igreja respondeu. Nada aqui altera o ERP.',
+      linhas: () => V.atualizados,
+      cols: IGREJA.concat([
+        ['PDV', l => mono(l.pdv), [[l => l.pdv, 'PDV', 12]]],
+        ['Série', l => mono(l.serie), [[l => l.serie, 'Série', 18]]],
+        modelo,
+        ['Situação', l => { const s = SIT[l.situacao] || [l.situacao, 'neutro']; return chip(s[0], s[1]); }, [[l => SIT[l.situacao] ? SIT[l.situacao][0] : l.situacao, 'Situação', 14]]],
+        informado
+      ])
+    },
+    coleta_defeito: {
+      arq: 'Maquinas_com_defeito', vazio: 'Nenhuma máquina com defeito com estes filtros.',
+      desc: () => V.podeAbrirSolicitacao ? 'Máquinas que as igrejas informaram com defeito, para pedir a troca. "Abrir solicitação de troca" cria a solicitação no ERP com os dados da igreja (você confere antes de gravar) e já marca a máquina como aberta. ' +
+          'Se a troca foi pedida por outro caminho, use "Marcar como aberta".'
+        : V.podeAcompanhar ? 'Máquinas que as igrejas informaram com defeito, para pedir a troca. Use "Copiar dados" para preencher a Solicitação de Troca e, depois de abrir, "Marcar como aberta".'
+        : !V.acompanhamentoNoErp ? 'Máquinas que as igrejas informaram com defeito, para pedir a troca. Por enquanto, copiar os dados e marcar como aberta continuam no painel da Coleta.'
+        : 'Máquinas que as igrejas informaram com defeito, para pedir a troca. Somente leitura: para copiar os dados e marcar como aberta é preciso a permissão Atualizar na Coleta.',
+      linhas: () => V.defeitos.map(x => Object.assign({ aberta: false }, x)).concat(V.abertos.map(x => Object.assign({ aberta: true }, x))),
+      cols: IGREJA.concat([
+        ['PDV', l => mono(l.pdv), [[l => l.pdv, 'PDV', 12]]],
+        ['Série', l => mono(l.serie), [[l => l.serie, 'Série', 18]]],
+        modelo,
+        ['Defeito', l => '<b>' + t(l.defeito) + '</b>', [[l => l.defeito, 'Defeito', 24]]],
+        ['Detalhe', l => '<div style="max-width:260px;white-space:pre-wrap">' + t(l.defeitoDetalhe) + '</div>', [[l => l.defeitoDetalhe, 'Detalhe', 40]]],
+        informado,
+        ['Solicitação', l => {
+          const nota = (l.naoCitada ? '<div class="sub">' + ic('info', 13) + ' Não citada na resposta mais recente (' + esc(dataBr(l.ultimaRespostaEm)) + ').</div>' : '') +
+            (!l.aberta && l.aviso ? '<div class="sub" style="color:var(--warn)">' + ic('content_copy', 13) + ' Copiado por ' + esc(String(l.aviso.por).split('@')[0]) + ' às ' +
+              esc(l.aviso.em.slice(11, 16)) + ' de ' + esc(diaMes(l.aviso.em)) + '. Confira se já foi aberta.</div>' : '');
+          if (!V.podeAcompanhar) return (l.aberta ? chip(textoAberta(l.marcacao), 'ok') : chip('Pendente', 'neutro')) + nota;
+          if (l.aberta) return '<div class="col gap-2" style="align-items:flex-start">' + chip(textoAberta(l.marcacao), 'ok') +
+            '<button type="button" class="btn-mini" style="width:auto;padding:0 8px" data-desfazer="' + esc(l.marcacao.id) + '">' + ic('undo', 16) + 'Desfazer marcação</button></div>' + nota;
+          if (V.podeAbrirSolicitacao) return '<div class="col gap-2" style="align-items:flex-start">' +
+            '<button type="button" class="app-btn primario" style="height:30px;white-space:nowrap" data-abrir="' + esc(l.chave) + '">' + ic('swap_horiz', 16) + 'Abrir solicitação de troca</button>' +
+            '<div class="row gap-2" style="flex-wrap:nowrap"><button type="button" class="btn-mini" style="width:auto;padding:0 8px;white-space:nowrap" data-copiar="' + esc(l.chave) + '">' + ic('content_copy', 16) + 'Copiar dados</button>' +
+            '<button type="button" class="btn-mini" style="width:auto;padding:0 8px;white-space:nowrap" data-marcar="' + esc(l.chave) + '">' + ic('task_alt', 16) + 'Marcar como aberta</button></div></div>' + nota;
+          return '<div class="row gap-2" style="flex-wrap:nowrap"><button type="button" class="app-btn" style="height:30px;white-space:nowrap" data-copiar="' + esc(l.chave) + '">' + ic('content_copy', 16) + 'Copiar dados</button>' +
+            '<button type="button" class="app-btn primario" style="height:30px;white-space:nowrap" data-marcar="' + esc(l.chave) + '">' + ic('task_alt', 16) + 'Marcar como aberta</button></div>' + nota;
+        },
+          [[l => l.aberta ? 'Aberta em ' + dataHora(l.marcacao.em) + ' por ' + l.marcacao.por : 'Pendente', 'Solicitação', 30], [l => l.aberta ? l.marcacao.protocoloErp : '', 'Nº da solicitação', 16]]]
+      ])
+    },
+    coleta_inativas: {
+      arq: 'Maquinas_inativas', vazio: 'Nenhuma máquina inativa com estes filtros.',
+      desc: 'Máquinas paradas na igreja, sem uso. Podem ser recolhidas e remanejadas para outra igreja.',
+      linhas: () => V.inativas,
+      cols: IGREJA.concat([['PDV', l => mono(l.pdv), [[l => l.pdv, 'PDV', 12]]], ['Série', l => mono(l.serie), [[l => l.serie, 'Série', 18]]], modelo, informado])
+    },
+    coleta_semresp: {
+      arq: 'Igrejas_sem_resposta', vazio: 'Todas as igrejas com máquina ativa já responderam.', unid: ['igreja', 'igrejas'],
+      desc: 'Igrejas com máquina ativa no parque do ERP que ainda não responderam o formulário. Use a lista para cobrar a resposta.',
+      linhas: () => V.semResposta,
+      cols: [IGREJA[0], IGREJA[1],
+        ['Cidade/UF', l => t(cidadeUf(l)), [[l => l.municipio, 'Município', 22], [l => l.uf, 'UF', 5]]],
+        ['Máquinas ativas no ERP', l => '<b>' + esc(milhar(l.maquinas)) + '</b>', [[l => l.maquinas, 'Máquinas ativas no ERP', 12]]]]
+    }
+  };
+  const F = {};   // filtros por aba: { busca, uf, sol, pag, porPag }
+  ABAS.forEach(a => { F[a[0]] = { busca: '', uf: '', sol: '', pag: 1, porPag: 50 }; });
+
+  /* ---------- página-mãe com abas ---------- */
+  ERP.registrar({
+    id: 'coleta', titulo: 'Coleta de máquinas', filhos: ABAS.map(a => a[0]),
+    render: function (c, abaId) {
+      return carregar().then(() => {
+        const vis = ABAS.filter(a => ERP.visivel(a[0])), r = V.barra;
+        c.innerHTML = '<div class="app-page">' +
+          '<div class="app-pagehead"><div><div class="app-chip info">' + ic('point_of_sale') + 'MÁQUINAS DE CARTÃO</div>' +
+          '<h1 style="margin-top:8px">Coleta de máquinas</h1><p><b>' + milhar(r.igrejasResponderam) + ' de ' + milhar(r.igrejasComAtiva) + '</b> igrejas com máquina ativa responderam o formulário. ' +
+          'A resposta da igreja não altera o ERP: ela mostra o que conferir.</p>' +
+          '<p class="muted" style="font-size:12px;margin-top:4px">Parque do ERP de ' + esc(dataHoraBr(V.parqueEm) || '—') + ' · ' +
+          (V.coletaEm ? 'última resposta em ' + esc(dataHoraBr(V.coletaEm)) : 'nenhuma resposta ainda') + '</p></div></div>' +
+          '<div class="app-tabs" style="margin-bottom:0"><div class="abas" role="tablist">' +
+          vis.map(a => { const n = V.contagens[a[4]];
+            return '<button type="button" class="app-tab" role="tab" data-co-aba="' + a[0] + '" aria-selected="' + (a[0] === abaId) + '">' + ic(a[1]) + '<span>' + esc(a[2]) + '</span>' +
+              '<span class="app-chip ' + a[3] + '" style="margin-left:4px"' + (n ? '' : ' hidden') + '>' + milhar(n) + '</span></button>'; }).join('') +
+          '</div></div><div id="co-corpo"></div></div>';
+        $$('[data-co-aba]').forEach(b => b.onclick = () => { if (b.dataset.coAba !== abaId) ERP.irPara(b.dataset.coAba); });
+        const corpo = $('#co-corpo');
+        return Promise.resolve(ERP.PAGINAS[abaId].render(corpo));
+      });
+    }
+  });
+  ABAS.forEach(a => ERP.registrar({ id: a[0], titulo: a[2], perm: 'coleta.ver', pai: 'coleta', render: corpo => aba(a[0], corpo) }));
+
+  /* ---------- uma aba ---------- */
+  function aba(id, corpo) {
+    const pag = PAGS[id], f = F[id];
+    if (!V.resumo.envios && id !== 'coleta_semresp') {
+      corpo.innerHTML = '<div class="app-panel"><div class="app-vazio"><b>Nenhuma igreja respondeu ainda.</b><br>Os dados aparecem aqui conforme as respostas do formulário chegarem.</div></div>';
+      return;
+    }
+    const ufs = Array.from(new Set(pag.linhas().map(l => l.uf).filter(Boolean))).sort();
+    const opt = (v, txt, at) => '<option value="' + esc(v) + '"' + (v === at ? ' selected' : '') + '>' + esc(txt) + '</option>';
+    corpo.innerHTML = '<div class="app-panel" style="gap:12px"><p class="muted" style="font-size:13px;margin:0">' + esc(typeof pag.desc === 'function' ? pag.desc() : pag.desc) + '</p>' +
+      '<div class="erp-filtros"><div class="caixa-busca">' + ic('search') + '<input id="co-busca" type="search" placeholder="Igreja, TOTVS, PDV ou série" aria-label="Buscar" value="' + esc(f.busca) + '"></div>' +
+      '<select class="app-sel" id="co-uf" aria-label="UF">' + opt('', 'Todas as UFs', f.uf) + ufs.map(u => opt(u, u, f.uf)).join('') + '</select>' +
+      (id === 'coleta_defeito' ? '<select class="app-sel" id="co-sol" aria-label="Solicitação">' + opt('', 'Todas as solicitações', f.sol) + opt('pend', 'Pendentes', f.sol) + opt('aberta', 'Abertas', f.sol) + '</select>' : '') +
+      '<button type="button" class="app-btn" id="co-exp">' + ic('download') + 'Exportar Excel</button><span class="erp-cont" id="co-cont"></span></div>' +
+      '<div class="app-tablewrap"><table class="app-table compacta"><thead><tr>' + colsDe(id).map(c => '<th>' + esc(c[0]) + '</th>').join('') + '</tr></thead><tbody id="co-linhas"></tbody></table></div>' +
+      '<div id="co-pag"></div></div>';
+    let tb = null;
+    $('#co-busca').oninput = e => { clearTimeout(tb); tb = setTimeout(() => { f.busca = e.target.value; f.pag = 1; tabela(id); }, 200); };
+    $('#co-uf').onchange = e => { f.uf = e.target.value; f.pag = 1; tabela(id); };
+    if ($('#co-sol')) $('#co-sol').onchange = e => { f.sol = e.target.value; f.pag = 1; tabela(id); };
+    $('#co-exp').onclick = () => exportar(id);
+    tabela(id);
+  }
+
+  function filtradas(id) {
+    const pag = PAGS[id], f = F[id], q = semAcento(f.busca.trim());
+    const l = pag.linhas().filter(x => (!f.uf || x.uf === f.uf) && (id !== 'coleta_defeito' || !f.sol || (f.sol === 'aberta') === !!x.aberta) &&
+      (!q || semAcento(Object.keys(x).map(k => typeof x[k] === 'object' ? '' : x[k]).join(' ')).indexOf(q) >= 0));
+    // pendentes antes das abertas; depois por igreja (TOTVS), mantendo a ordem do servidor dentro da igreja (igual ao painel)
+    return l.map((x, i) => [x, i]).sort((a, b) => (!!a[0].aberta - !!b[0].aberta) || ((Number(a[0].igrejaId) || 0) - (Number(b[0].igrejaId) || 0)) || (a[1] - b[1])).map(x => x[0]);
+  }
+  function tabela(id) {
+    const pag = PAGS[id], f = F[id], l = filtradas(id), pg = paginar(l, f.pag, f.porPag), unid = pag.unid || ['máquina', 'máquinas'], cols = colsDe(id);
+    $('#co-cont').textContent = plural(l.length, unid[0], unid[1]);
+    let anterior = null;
+    $('#co-linhas').innerHTML = pg.itens.length ? pg.itens.map(x => {
+      const nova = anterior !== null && String(x.igrejaId) !== anterior; anterior = String(x.igrejaId);
+      return '<tr' + (nova ? ' style="border-top:2px solid var(--outline-variant)"' : '') + '>' + cols.map(c => '<td>' + c[1](x) + '</td>').join('') + '</tr>';
+    }).join('') : '<tr><td colspan="' + cols.length + '"><div class="app-vazio">' + esc(pag.vazio) + '</div></td></tr>';
+    $('#co-pag').innerHTML = pg.html;
+    $$('[data-pag]', $('#co-pag')).forEach(b => b.onclick = () => { f.pag = Number(b.dataset.pag); tabela(id); });
+    $('[data-porpag]', $('#co-pag')).onchange = e => { f.porPag = Number(e.target.value); f.pag = 1; tabela(id); };
+    $$('[data-copiar]', $('#co-linhas')).forEach(b => b.onclick = () => copiarDados(b));
+    $$('[data-marcar]', $('#co-linhas')).forEach(b => b.onclick = () => marcar(V.defeitos.find(x => x.chave === b.dataset.marcar)));
+    $$('[data-desfazer]', $('#co-linhas')).forEach(b => b.onclick = () => desfazer(b));
+    $$('[data-abrir]', $('#co-linhas')).forEach(b => b.onclick = () => abrirSolicitacao(b));
+    $$('[data-acao-co]', $('#co-linhas')).forEach(b => b.onclick = () => {
+      const k = b.dataset.chaveCo, it = V.atualizados.find(x => x.protocolo + '#' + x.seq === k); if (!it) return;
+      ({ ver: verResposta, editar: editarInformado, atualizar: atualizarFicha, excluir: excluirInformado })[b.dataset.acaoCo](it, b);
+    });
+  }
+
+  /* ---------- ações do administrador em Dados atualizados (03/12/2026; o servidor confere que é administrador) ---------- */
+  const ACOES = ['Ações', l => l.seq == null ? traco : '<div class="row gap-2" style="flex-wrap:nowrap">' +
+    [['ver', 'visibility', 'Visualizar a resposta'], ['editar', 'edit', 'Editar o que a igreja informou'], ['atualizar', 'sync', 'Atualizar a ficha da máquina no ERP'], ['excluir', 'delete', 'Excluir esta máquina da resposta']]
+      .map(a => '<button type="button" class="btn-mini" data-acao-co="' + a[0] + '" data-chave-co="' + esc(l.protocolo + '#' + l.seq) + '" title="' + a[2] + '" aria-label="' + a[2] + '">' + ic(a[1], 18) + '</button>').join('') + '</div>', []];
+  function colsDe(id) { return PAGS[id].cols.concat(id === 'coleta_atualizados' && V && V.podeAdministrar ? [ACOES] : []); }
+  function recarregarAtualizados() { V = null; pV = null; ERP.irPara('coleta_atualizados'); }
+  const rotSit = s => (SIT[s] || [s])[0];
+
+  function verResposta(l) {
+    const lin = (r, v, cls) => '<div class="erp-campo ' + (cls || 's3') + '"><label>' + r + '</label><div style="font-size:13px">' + (v || traco) + '</div></div>';
+    const m = ERP.modal({ titulo: 'Resposta ' + l.protocolo, icone: 'visibility', tamanho: 'largo',
+      corpo: '<div class="erp-form"><div class="sec">Igreja</div>' + lin('TOTVS', esc(l.igrejaId)) + lin('Igreja', esc(l.igreja)) +
+        lin('Endereço', esc([l.endereco, l.bairro, cidadeUf(l), l.cep].filter(Boolean).join(' · ')), 's6') + lin('Responsável', esc(l.responsavel)) + lin('Telefone', esc(fone(l.telefone))) +
+        '<div class="sec">Máquina ' + esc(l.seq) + ' da resposta</div>' + lin('PDV', mono(l.pdv), 's2') + lin('Nº de série', mono(l.serie), 's2') + lin('Modelo (parque)', esc(l.modelo || 'Fora do parque'), 's2') +
+        lin('Situação', chip(rotSit(l.situacao), (SIT[l.situacao] || [0, 'neutro'])[1]), 's2') +
+        (l.situacao === 'com_defeito' ? lin('Defeito', esc(l.defeito), 's2') + lin('Detalhe', '<div style="white-space:pre-wrap">' + esc(l.defeitoDetalhe) + '</div>', 's6') : '') +
+        '<div class="sec">Envio</div>' + lin('Protocolo', mono(l.protocolo)) + lin('Informado em', esc(dataHora(l.recebidoEm))) + (l.obs ? lin('Observação da igreja', esc(l.obs), 's6') : '') + '</div>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Fechar</button></div>' });
+    return m;
+  }
+
+  function editarInformado(l) {
+    const gs = V.problemasGrupos || [], lista = [].concat.apply([], gs.map(g => g.itens));
+    const cp = (cls, id, rot, input) => '<div class="erp-campo ' + cls + '"><label for="' + id + '">' + rot + '</label>' + input + '</div>';
+    const optSit = Object.keys(SIT).map(k => '<option value="' + k + '"' + (k === l.situacao ? ' selected' : '') + '>' + esc(SIT[k][0]) + '</option>').join('');
+    const optDef = '<option value="">Selecione…</option>' + gs.map(g => '<optgroup label="' + esc(g.tipo + ' › ' + g.grupo) + '">' +
+      g.itens.map(x => '<option' + (x === l.defeito ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</optgroup>').join('') +
+      '<option' + (l.defeito === OUTRO || (l.defeito && lista.indexOf(l.defeito) < 0) ? ' selected' : '') + '>' + esc(OUTRO) + '</option>';
+    const m = ERP.modal({ titulo: 'Editar o que a igreja informou', icone: 'edit', tamanho: 'largo', naoFecharFora: true,
+      subtitulo: 'Corrige a resposta ' + l.protocolo + ' (' + (l.igreja || 'TOTVS ' + l.igrejaId) + '). Não altera o parque do ERP; para isso use "Atualizar ficha".',
+      corpo: '<div id="ci-erro" class="col gap-2"></div><div class="erp-form">' +
+        cp('s2', 'ci-pdv', 'PDV <span class="req">*</span>', '<input id="ci-pdv" class="mono" inputmode="numeric" autocomplete="off" value="' + esc(l.pdv) + '">') +
+        cp('s2', 'ci-serie', 'Nº de série <span class="req">*</span>', '<input id="ci-serie" class="mono" autocomplete="off" value="' + esc(l.serie) + '">') +
+        cp('s2', 'ci-sit', 'Situação', '<select id="ci-sit">' + optSit + '</select>') +
+        '<div class="erp-campo s3" data-def><label for="ci-def">Defeito <span class="req">*</span></label><select id="ci-def">' + optDef + '</select></div>' +
+        '<div class="erp-campo s3" data-def><label for="ci-det">Detalhe <span class="muted">(obrigatório em "Outro")</span></label><input id="ci-det" maxlength="300" value="' + esc(l.defeitoDetalhe) + '"></div>' +
+        '<p class="muted s6" style="font-size:12px;margin:0">' + (l.defeito && lista.indexOf(l.defeito) < 0 && l.defeito !== OUTRO ? 'A igreja informou: "' + esc(l.defeito) + '".' : '') + '</p></div>',
+      rodape: '<span class="muted" style="font-size:12px">Fica registrado quem alterou e o que era antes.</span><div class="dir"><button class="app-btn" data-fechar>Cancelar</button>' +
+        '<button class="app-btn primario" data-ok-editar>' + ic('save', 18) + 'Salvar</button></div>' });
+    const g = id => m.raiz.querySelector('#' + id), b = m.raiz.querySelector('[data-ok-editar]');
+    const mostrarDef = () => $$('[data-def]', m.raiz).forEach(x => x.hidden = g('ci-sit').value !== 'com_defeito');
+    g('ci-sit').onchange = mostrarDef; mostrarDef();
+    b.onclick = () => {
+      g('ci-erro').innerHTML = '';
+      botaoOcupado(b, true, 'Salvando…');
+      api('coleta.editarInformado', { protocolo: l.protocolo, seq: l.seq, revColeta: V.revColeta, pdv: g('ci-pdv').value, serie: g('ci-serie').value,
+        situacao: g('ci-sit').value, defeito: g('ci-def').value, defeitoDetalhe: g('ci-det').value }).then(() => {
+        botaoOcupado(b, false); m.fechar(); toast('Resposta ' + l.protocolo + ' corrigida.', 'ok'); recarregarAtualizados();
+      }).catch(e => { botaoOcupado(b, false); g('ci-erro').innerHTML = '<div class="erp-aviso bad">' + ic('error') + '<span>' + esc(msgErro(e)) + '</span></div>'; });
+    };
+  }
+
+  /** Abre a ficha da máquina no ERP (Editar), já com o PDV e a igreja informados; fora do parque, o cadastro já preenchido. Só grava no "Salvar" dela. */
+  function atualizarFicha(l, b) {
+    const ref = 'Coleta ' + l.protocolo + ' de ' + dataBr(l.recebidoEm) + ': informado pela igreja';
+    if (!l.maquinaId) {
+      ERP.formMaquina(null, V.modelos, { serie: l.serie, pdv: l.pdv, igrejaId: l.igrejaId, obs: ref + '.' });
+      return;
+    }
+    botaoOcupado(b, true, '');
+    api('maquinas.ficha', { id: l.maquinaId }).then(d => {
+      botaoOcupado(b, false);
+      ERP.formMaquina(d.maquina, d.modelos, { pdv: l.pdv, igrejaId: l.igrejaId, motivo: ref + ' (PDV ' + l.pdv + ').' });
+    }).catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+
+  function excluirInformado(l) {
+    ERP.confirmar('Excluir a máquina <b class="mono">' + esc(l.serie) + '</b> (PDV ' + esc(l.pdv) + ') da resposta <b>' + esc(l.protocolo) + '</b> de ' + esc(l.igreja || 'TOTVS ' + l.igrejaId) + '?<br><br>' +
+      'Se for a única máquina da resposta, a resposta inteira é excluída. Não dá para desfazer pelo sistema (fica o registro de quem excluiu).',
+      { titulo: 'Excluir máquina informada', icone: 'delete', ok: 'Excluir' }).then(sim => {
+      if (!sim) return;
+      api('coleta.excluirInformado', { protocolo: l.protocolo, seq: l.seq, revColeta: V.revColeta }).then(r => {
+        toast(r.respostaExcluida ? 'Resposta ' + l.protocolo + ' excluída.' : 'Máquina ' + l.serie + ' excluída da resposta ' + l.protocolo + '.', 'ok'); recarregarAtualizados();
+      }).catch(e => { toast(msgErro(e), 'erro'); recarregarAtualizados(); });
+    });
+  }
+
+  /* ---------- abrir solicitação de troca (fase 3): o servidor monta a prévia, a pessoa confere, o ERP grava pelo salvar() de sempre ---------- */
+  const OUTRO = 'Outro (descrever)';
+  const MAPA_ERRO = { 'Nº': 'numero', 'Nº de Série': 'serie', 'Modelo': 'modelo', 'Problema Reportado': 'problema', 'Estado': 'estado', 'Cidade': 'cidade', 'Endereço': 'endereco',
+    'CEP': 'cep', 'Responsável': 'responsavel', 'Contato': 'contato', 'Tipo do problema': 'categoria' };
+  function abrirSolicitacao(b) {
+    botaoOcupado(b, true, 'Preparando…');
+    api('coleta.previaSolicitacao', { chave: b.dataset.abrir })
+      .then(p => { botaoOcupado(b, false); formSolicitacao(b.dataset.abrir, p); })
+      .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); recarregarAba(); });
+  }
+  /** Aviso de máquina fora do parque, com o atalho (só vem do servidor para quem pode registrar substituição / cadastrar). */
+  function avisoFora(a) {
+    const base = '<div class="erp-aviso bad">' + ic('help') + '<span>Esta série não está no parque do ERP. Confira a série e o PDV e preencha o Modelo.';
+    if (!a) return base + '</span></div>';
+    const txt = a.tipo === 'substituicao'
+      ? 'Parece uma troca feita pelo fornecedor: no parque, o <b>PDV ' + esc(a.antiga.pdv) + '</b> é da série <b>' + esc(a.antiga.serie) + '</b>' + (a.antiga.modelo ? ' (' + esc(a.antiga.modelo) + ')' : '') + ', na mesma igreja.'
+      : 'Nenhuma máquina desta igreja no parque tem este PDV.';
+    const bt = a.tipo === 'substituicao'
+      ? '<button type="button" class="app-btn" style="height:30px" data-atalho>' + ic('sync_alt', 16) + 'Registrar substituição ' + esc(a.antiga.serie) + ' → ' + esc(a.serie) + '</button>'
+      : '<button type="button" class="app-btn" style="height:30px" data-atalho>' + ic('add', 16) + 'Cadastrar no parque</button>';
+    return base + '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--outline-variant)">' + txt + '<div style="margin-top:8px">' + bt + '</div></div></span></div>';
+  }
+  /**
+   * Formulário curto, já preenchido, que grava pelas rotas de sempre do ERP (trocas.salvar / maquinas.salvar), com as mesmas
+   * validações e confirmações. ok(r) recebe { modelo, pdv, serie, msg } para atualizar a solicitação que está aberta por baixo.
+   */
+  function formAtalho(p, serie, pdv, ok) {
+    const a = p.atalho, sub = a.tipo === 'substituicao';
+    const optMod = '<option value="">Escolha…</option>' + (p.modelos || []).map(x => '<option>' + esc(x) + '</option>').join('');
+    const cp = (cls, id, rot, input, dica) => '<div class="erp-campo ' + cls + '"><label for="' + id + '">' + rot + '</label>' + input + (dica ? '<span class="dica">' + dica + '</span>' : '') + '</div>';
+    const corpo = '<div id="ca-erro" class="col gap-2"></div><div class="erp-form">' +
+      (sub ? '<div class="sec">Máquina que saiu</div><div class="erp-campo s6"><div class="app-callout info" style="margin:0"><div><b class="mono">PDV ' + esc(a.antiga.pdv) + '</b> · <span class="mono">' + esc(a.antiga.serie) + '</span>' +
+        (a.antiga.modelo ? ' · ' + esc(a.antiga.modelo) : '') + '<div class="sub">' + esc(p.igreja || '') + ' (TOTVS ' + esc(a.antiga.igrejaId) + ')</div></div></div></div>' +
+        '<div class="sec">Máquina que entrou (nova)</div>' : '<div class="sec">Máquina</div>') +
+      cp('s2', 'ca-serie', 'Nº de série <span class="req">*</span>', '<input id="ca-serie" class="mono" autocomplete="off" value="' + esc(serie) + '">') +
+      cp('s2', 'ca-pdv', 'PDV', '<input id="ca-pdv" class="mono" inputmode="numeric" autocomplete="off" value="' + esc(pdv) + '">', sub ? 'Pode ser o mesmo da que saiu.' : '') +
+      cp('s2', 'ca-mod', 'Modelo <span class="req">*</span>', '<select id="ca-mod">' + optMod + '</select>') +
+      (sub ? cp('s2', 'ca-dt', 'Data da substituição <span class="req">*</span>', '<input id="ca-dt" type="date" value="' + esc(a.dataSubstituicao) + '">', 'Dia da resposta da igreja; ajuste se souber a data certa.')
+        : cp('s2', 'ca-ig', 'Código TOTVS', '<input id="ca-ig" inputmode="numeric" autocomplete="off" value="' + esc(a.igrejaId == null ? '' : a.igrejaId) + '">') +
+          cp('s2', 'ca-dt', 'Data de ativação', '<input id="ca-dt" type="date" value="' + esc(a.dataSubstituicao) + '">')) +
+      cp('s6', 'ca-obs', 'Observação', '<input id="ca-obs" maxlength="1000" value="' + esc(a.obs) + '">') + '</div>';
+    const m = ERP.modal({ titulo: sub ? 'Registrar substituição' : 'Cadastrar no parque', icone: sub ? 'sync_alt' : 'add', tamanho: 'largo', naoFecharFora: true,
+      subtitulo: sub ? 'A máquina que saiu passa a "substituída" e a nova é cadastrada no parque, como na página Substituição de máquinas.' : 'A máquina é cadastrada no parque como ativa, como na página Máquinas de Cartão.',
+      corpo: corpo, rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" data-ok-atalho>' + ic('save', 18) + (sub ? 'Registrar substituição' : 'Cadastrar') + '</button></div>' });
+    const g = id => m.raiz.querySelector('#' + id), b = m.raiz.querySelector('[data-ok-atalho]');
+    b.onclick = () => {
+      g('ca-erro').innerHTML = '';
+      const nova = { serie: g('ca-serie').value.trim(), pdv: g('ca-pdv').value.trim(), modelo: g('ca-mod').value };
+      const envio = sub
+        ? ERP.enviarComConfirmacao('trocas.salvar', { maquinaAntigaId: a.antiga.id, dataSubstituicao: g('ca-dt').value, modo: 'nova', obs: g('ca-obs').value, nova: Object.assign({ igrejaId: '' }, nova) })
+        : ERP.enviarComConfirmacao('maquinas.salvar', Object.assign({ id: '', igrejaId: g('ca-ig').value.trim(), dataAtivacao: g('ca-dt').value, situacao: 'ativa', obs: g('ca-obs').value }, nova));
+      botaoOcupado(b, true);
+      envio.then(r => {
+        botaoOcupado(b, false); if (!r) return;   // cancelou a confirmação
+        m.fechar();
+        const msg = sub ? 'Substituição ' + r.registro.id + ' registrada: a série ' + r.registro.serieAtual + ' entrou no parque no lugar da ' + r.registro.serieAntiga + '.'
+          : 'Máquina ' + r.registro.serie + ' cadastrada no parque.';
+        toast(msg, 'ok');
+        const pdvGravado = sub ? r.registro.pdvAtual : r.registro.pdv;   // como o ERP gravou (sem zero à esquerda)
+        ok({ modelo: nova.modelo, pdv: pdvGravado == null ? nova.pdv : String(pdvGravado), serie: sub ? r.registro.serieAtual : r.registro.serie, msg: msg });
+      }).catch(e => { botaoOcupado(b, false); g('ca-erro').innerHTML = '<div class="erp-aviso bad">' + ic('error') + '<span>' + esc(msgErro(e)) + '</span></div>'; });
+    };
+  }
+  function formSolicitacao(chave, p) {
+    const d = p.dados, gs = p.problemasGrupos || [], lista = [].concat.apply([], gs.map(g => g.itens));
+    const outro = p.precisaCategoria || (d.problema && lista.indexOf(d.problema) < 0);
+    const tipoDe = pr => (gs.find(g => g.itens.indexOf(pr) >= 0) || {}).tipo || '';
+    const campo = (cls, nome, rot, req, input, dica) => '<div class="erp-campo ' + cls + '" data-c="' + nome + '"><label>' + rot + (req ? ' <span class="req">*</span>' : '') + '</label>' + input +
+      (dica ? '<span class="dica">' + dica + '</span>' : '') + '</div>';
+    const inp = (nome, extra) => '<input name="' + nome + '" value="' + esc(d[nome]) + '"' + (extra || '') + '>';
+    const opt = pr => '<option' + (!outro && pr === d.problema ? ' selected' : '') + '>' + esc(pr) + '</option>';
+    const corpo = '<div id="cs-erro" class="col gap-2"></div>' +
+      '<div class="erp-aviso info">' + ic('church') + '<span>Informado na Coleta por ' + esc(p.igreja || 'TOTVS ' + p.igrejaId) + ': <b>' + esc(p.defeitoInformado) + '</b>' +
+        (p.detalheInformado ? ' · ' + esc(p.detalheInformado) : '') + '</span></div>' +
+      (p.foraDoParque ? '<div id="cs-fora">' + avisoFora(p.atalho) + '</div>' : '') +
+      '<div class="erp-form" style="margin-top:8px"><div class="sec">Máquina</div>' +
+      campo('s3', 'serie', 'Nº de Série', true, inp('serie', ' class="mono" autocomplete="off"')) + campo('s1', 'numero', 'Nº (PDV)', false, inp('numero', ' class="mono"')) +
+      campo('s2', 'modelo', 'Modelo', true, inp('modelo', p.foraDoParque ? ' placeholder="Ex.: SP630"' : '')) +
+      '<div class="erp-campo s3" data-c="problema"><label>Problema reportado <span class="req">*</span></label><select name="problemaSel"><option value="">Selecione…</option>' +
+        gs.map(g => '<optgroup label="' + esc(g.tipo + ' › ' + g.grupo) + '">' + g.itens.map(opt).join('') + '</optgroup>').join('') +
+        '<option value="__outro"' + (outro ? ' selected' : '') + '>' + esc(OUTRO) + '</option></select><span class="dica" data-catdica></span></div>' +
+      '<div class="erp-campo s3" data-outro' + (outro ? '' : ' hidden') + '><label>Descreva o problema <span class="req">*</span></label><input name="problemaOutro" value="' + esc(outro ? d.problema : '') + '"></div>' +
+      '<div class="erp-campo s3" data-c="categoria" data-outro' + (outro ? '' : ' hidden') + '><label>Tipo do problema <span class="req">*</span></label><select name="problemaCat">' +
+        '<option value="">Selecione…</option><option>Hardware</option><option>Software</option></select>' +
+        '<span class="dica">Hardware = peça física (bateria, leitor, impressora, tamper). Software = sistema, conexão ou transação.</span></div>' +
+      '<div class="sec">Local de entrega</div>' +
+      campo('s1', 'estado', 'UF', true, inp('estado', ' maxlength="2"')) + campo('s3', 'cidade', 'Cidade', true, inp('cidade')) + campo('s2', 'bairro', 'Bairro', false, inp('bairro')) +
+      campo('s4', 'endereco', 'Endereço', true, inp('endereco')) + campo('s2', 'cep', 'CEP', true, inp('cep', ' class="mono" maxlength="9" placeholder="00000-000"')) +
+      campo('s3', 'responsavel', 'Responsável', true, inp('responsavel')) + campo('s3', 'contato', 'Contato', true, inp('contato')) +
+      '<div class="sec">Chamado</div>' +
+      campo('s3', 'protocolo', 'Protocolo', false, inp('protocolo', ' class="mono" inputmode="numeric"'), 'Protocolo do fornecedor, se já tiver.') +
+      campo('s6', 'obs', 'Observação', false, '<textarea name="obs" maxlength="1000" rows="3">' + esc(d.obs) + '</textarea>', 'Uso interno: não vai para a planilha nem para o e-mail.') + '</div>';
+    const m = ERP.modal({ titulo: 'Abrir solicitação de troca', icone: 'swap_horiz', tamanho: 'largo', naoFecharFora: true,
+      subtitulo: 'Confira os dados que a igreja informou. Ao gravar, a solicitação é criada com status "Chamado aberto" e a máquina sai de Pendentes.',
+      corpo: corpo,
+      rodape: '<span class="muted" style="font-size:12px">Os dados da igreja não mudam o parque do ERP.</span><div class="dir"><button class="app-btn" data-fechar>Cancelar</button>' +
+        '<button class="app-btn primario" data-gravar-sol>' + ic('save', 18) + 'Gravar solicitação</button></div>' });
+    const f = m.raiz, el = n => f.querySelector('[name="' + n + '"]');
+    function mostrarCat() {
+      const v = el('problemaSel').value, c = v && v !== '__outro' ? tipoDe(v) : '';
+      f.querySelector('[data-catdica]').innerHTML = c ? 'Tipo: <b>' + esc(c) + '</b>' : '';
+    }
+    el('problemaSel').onchange = function () { const o = this.value === '__outro'; $$('[data-outro]', f).forEach(x => x.hidden = !o); mostrarCat(); if (o) el('problemaOutro').focus(); };
+    mostrarCat();
+    el('cep').oninput = function () { const x = this.value.replace(/\D/g, '').slice(0, 8); this.value = x.length > 5 ? x.slice(0, 5) + '-' + x.slice(5) : x; };
+    el('estado').oninput = function () { this.value = this.value.toUpperCase(); };
+    if (p.foraDoParque) setTimeout(() => el('modelo').focus(), 50);
+    const bAtalho = f.querySelector('[data-atalho]');
+    if (bAtalho) bAtalho.onclick = () => formAtalho(p, el('serie').value.trim() || p.atalho.serie, el('numero').value.trim(), r => {
+      // a máquina agora está no parque: o Modelo e o PDV escolhidos vêm para a solicitação, e o aviso vira confirmação
+      el('modelo').value = r.modelo; if (r.pdv) el('numero').value = r.pdv; if (r.serie) el('serie').value = r.serie;
+      f.querySelector('[data-c="modelo"]').classList.remove('erro');
+      f.querySelector('#cs-fora').innerHTML = '<div class="erp-aviso" style="background:var(--ok-bg)"><span class="material-symbols-outlined" style="color:var(--ok);font-size:20px" aria-hidden="true">task_alt</span><span>' + esc(r.msg) + '</span></div>';
+    });
+
+    function dados() {
+      const o = {};
+      ['numero', 'serie', 'modelo', 'estado', 'cidade', 'bairro', 'endereco', 'cep', 'responsavel', 'contato', 'protocolo', 'obs'].forEach(k => { o[k] = el(k).value.trim(); });
+      const ou = el('problemaSel').value === '__outro';
+      o.problema = ou ? el('problemaOutro').value.trim() : el('problemaSel').value;
+      o.categoriaProblema = ou ? el('problemaCat').value : tipoDe(o.problema);
+      return o;
+    }
+    const bGravar = f.querySelector('[data-gravar-sol]');
+    bGravar.onclick = function gravar(_, confirmarDup) {
+      $$('.erp-campo.erro', f).forEach(x => x.classList.remove('erro')); f.querySelector('#cs-erro').innerHTML = '';
+      botaoOcupado(bGravar, true, 'Gravando…');
+      api('coleta.abrirSolicitacao', { chave: chave, dados: dados(), confirmarDuplicada: confirmarDup === true }).then(r => {
+        botaoOcupado(bGravar, false);
+        if (r.precisaConfirmar) {
+          return ERP.confirmar((r.avisos || []).map(a => esc(a.msg)).join('<br>') + '<br><br>Gravar mesmo assim?', { titulo: 'Solicitação aberta para a mesma máquina', icone: 'warning', ok: 'Gravar mesmo assim' })
+            .then(ok => { if (ok) gravar(null, true); });
+        }
+        m.fechar();
+        if (r.marcada) toast('Solicitação ' + r.solicitacao + ' criada e máquina marcada como aberta.', 'ok');
+        else toast('Solicitação ' + r.solicitacao + ' criada, mas a máquina não foi marcada: ' + (r.erroMarcacao || '') + ' Use "Marcar como aberta" com o nº ' + r.solicitacao + '.', 'erro');
+        recarregarAba();
+      }).catch(e => {
+        botaoOcupado(bGravar, false);
+        (e.erros || []).forEach(t => { const k = (/"([^"]+)"/.exec(t) || [])[1];
+          const c2 = f.querySelector('[data-c="' + (MAPA_ERRO[k] || (/CEP/.test(t) ? 'cep' : /Protocolo/.test(t) ? 'protocolo' : '')) + '"]'); if (c2) c2.classList.add('erro'); });
+        f.querySelector('#cs-erro').innerHTML = '<div class="erp-aviso bad">' + ic('error') + '<span>' + esc(msgErro(e)) + '</span></div>';
+        const mc = f.querySelector('.m-corpo'); if (mc) mc.scrollTop = 0;
+      });
+    };
+  }
+
+  /* ---------- acompanhamento (permissão coleta.acompanhar; o servidor confere de novo) ---------- */
+  /** Depois de gravar: lê de novo e redesenha a aba atual, mantendo os filtros. */
+  function recarregarAba() { V = null; pV = null; ERP.irPara('coleta_defeito'); }
+  /** Dentro do quadro do Apps Script o navigator.clipboard costuma ser bloqueado: a cópia clássica roda primeiro, ainda no clique. */
+  function copiarTexto(txt) {
+    const ta = document.createElement('textarea');
+    ta.value = txt; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.appendChild(ta); ta.select();
+    let feito = false; try { feito = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+    if (feito) return Promise.resolve();
+    return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(txt) : Promise.reject(new Error('cópia bloqueada'));
+  }
+  function copiarDados(b) {
+    const it = V.defeitos.find(x => x.chave === b.dataset.copiar); if (!it) return;
+    botaoOcupado(b, true, 'Copiando…');
+    const registrar = () => api('coleta.copia', { chave: it.chave }).then(recarregarAba)
+      .catch(e => { botaoOcupado(b, false); toast('Os dados foram copiados, mas o aviso para os colegas não foi registrado: ' + msgErro(e), 'erro'); });
+    copiarTexto(it.textoSolicitacao).then(() => { toast('Dados da solicitação copiados.', 'ok'); return registrar(); },
+      () => { window.prompt('O navegador bloqueou a cópia automática. Copie os dados da solicitação (Ctrl+C):', it.textoSolicitacao); return registrar(); });
+  }
+  function marcar(it) {
+    if (!it) return;
+    const m = ERP.modal({ titulo: 'Marcar como aberta', icone: 'task_alt', tamanho: 'estreito',
+      subtitulo: (it.igreja || 'TOTVS ' + it.igrejaId) + ': PDV ' + it.pdv + ', série ' + it.serie,
+      corpo: '<div class="erp-campo"><label for="co-prot">Nº da solicitação de troca <span class="muted">(opcional)</span></label>' +
+        '<input id="co-prot" maxlength="40" autocomplete="off" placeholder="Ex.: número da solicitação no ERP ou protocolo do fornecedor"></div>' +
+        '<p class="muted" style="font-size:12px;margin-top:8px">A máquina sai de Pendentes. Se foi engano, use "Desfazer marcação".</p>',
+      rodape: '<div class="dir"><button class="app-btn" data-fechar>Cancelar</button><button class="app-btn primario" data-ok-marcar>' + ic('task_alt', 18) + 'Marcar como aberta</button></div>' });
+    const ok = m.raiz.querySelector('[data-ok-marcar]');
+    ok.onclick = () => {
+      botaoOcupado(ok, true);
+      api('coleta.marcar', { chave: it.chave, protocoloErp: m.raiz.querySelector('#co-prot').value })
+        .then(() => { m.fechar(); toast('Marcada como aberta.', 'ok'); recarregarAba(); })
+        .catch(e => { botaoOcupado(ok, false); m.fechar(); toast(msgErro(e), 'erro'); recarregarAba(); });
+    };
+  }
+  function desfazer(b) {
+    ERP.confirmar('Desfazer a marcação? A máquina volta para <b>Pendente</b> até ser marcada de novo.', { titulo: 'Desfazer marcação', icone: 'undo', ok: 'Desfazer' }).then(sim => {
+      if (!sim) return;
+      botaoOcupado(b, true, 'Desfazendo…');
+      api('coleta.desfazer', { id: b.dataset.desfazer }).then(() => { toast('Marcação desfeita.', 'ok'); recarregarAba(); })
+        .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+    });
+  }
+  function exportar(id) {
+    const l = filtradas(id);
+    if (!l.length) { toast('Nada para exportar com estes filtros.'); return; }
+    const b = $('#co-exp'), pag = PAGS[id], aba = ABAS.find(a => a[0] === id)[2];
+    botaoOcupado(b, true, 'Gerando…');
+    exportarXlsx('Coleta_' + pag.arq + '_' + ERP.hojeIso() + '.xlsx', aba, [].concat.apply([], pag.cols.map(c => c[2])), l)
+      .then(n => { botaoOcupado(b, false); toast(plural(n, 'linha exportada', 'linhas exportadas') + '.', 'ok'); })
+      .catch(e => { botaoOcupado(b, false); toast(msgErro(e), 'erro'); });
+  }
+})();
+</script>
