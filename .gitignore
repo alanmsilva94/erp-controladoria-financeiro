@@ -1,0 +1,17 @@
+# Dados reais nunca vao para o repositorio
+*.xlsx
+*.xls
+*.csv
+!dados_exemplo/**
+
+# Configuracao local e segredos
+.env
+.clasp.json
+.clasprc.json
+
+# Backups, temporarios e sistema
+backups/
+__pycache__/
+*.pyc
+Thumbs.db
+.DS_Store
