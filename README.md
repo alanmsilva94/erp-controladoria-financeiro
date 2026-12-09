@@ -6,6 +6,9 @@ Front-end em **HTML, CSS e JavaScript puros** (sem frameworks). O servidor é di
 
 > **Dados 100% fictícios.** Este repositório não contém nenhum dado real, e-mail, ID de pasta ou credencial. Os JSON de exemplo são gerados por `gerar_dados_exemplo.py`; qualquer semelhança com pessoas, unidades ou valores é coincidência.
 
+## Como foi construído
+Este projeto foi desenvolvido com assistência de IA generativa: eu defini o problema, a arquitetura e as regras de negócio, revisei o código, testei e ajustei.
+
 ## Funcionalidades
 
 - **Máquinas de Cartão** (página com abas):
